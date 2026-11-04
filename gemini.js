@@ -5,7 +5,7 @@ async function procesarConIA(apiKeyUsuario, textosAgrupados) {
   try {
     const genAI = new GoogleGenerativeAI(apiKeyUsuario);
     // Usamos la versión indicada
-    const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash" });
+    const model = genAI.getGenerativeModel({ model: "gemini-3.6-flash" });
 
     // Aquí luego añadiremos la lógica para que lea imágenes/audios
     const result = await model.generateContent([reglasBase, ...textosAgrupados]);
