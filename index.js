@@ -42,7 +42,7 @@ bot.on('message', async (msg) => {
     estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     
     // Aquí puedes poner el correo largo de tu Service Account para que lo copien
-    const botEmail = "AQUI_TU_CORREO_DE_SERVICE_ACCOUNT@tu-proyecto.iam.gserviceaccount.com"; // CAMBIA ESTO LUEGO
+    const botEmail = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gserviceaccount.com"; // CAMBIA ESTO LUEGO
     
     bot.sendMessage(chatId, 
       `¡Excelente! 📅\nAhora, entra a tu Google Calendar, ve a Configuración > Compartir, y añade este correo como **Editor**:\n\`${botEmail}\`\n\n` +
