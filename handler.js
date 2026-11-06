@@ -1,35 +1,49 @@
-  const { procesarConIA } = require("./gemini");
+const { procesarConIA } = require("./gemini");
 const { actualizarMemoria } = require("./firebase");
+const { agendarEvento } = require("./calendar");
 
 const bufferMensajes = new Map();
 const temporizadores = new Map();
+const mensajesEspera = new Map();
+const eventosPendientes = new Map(); // Guarda el evento listo para cuando el usuario confirme
 
-async function manejarMensaje(bot, msg, userData) {
+async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
   const chatId = msg.chat.id;
   const texto = msg.text;
 
-  // 1. Guardamos el mensaje en el historial temporal de 10 segundos
   if (!bufferMensajes.has(chatId)) {
     bufferMensajes.set(chatId, []);
   }
   bufferMensajes.get(chatId).push(texto);
 
-  // 2. Si ya había una cuenta regresiva, la reiniciamos
   if (temporizadores.has(chatId)) {
     clearTimeout(temporizadores.get(chatId));
   }
 
-  // 3. Espera de 10 segundos
+  // Si viene de un botón (como la plantilla), espera 0 segundos; si es texto normal, espera 10 segundos
+  const tiempoEspera = esInstantaneo ? 100 : 10000;
+
+  // Para que NUNCA parezca muerto, avisamos al instante
+  if (!mensajesEspera.has(chatId)) {
+    const aviso = esInstantaneo 
+      ? "⏳ <i>Analizando tu evento con KAIROS AI...</i>" 
+      : "⏳ <i>Escuchando... (esperando 10s por si sigues escribiendo)</i>";
+    const sent = await bot.sendMessage(chatId, aviso, { parse_mode: 'HTML' });
+    mensajesEspera.set(chatId, sent.message_id);
+  }
+
   const nuevoTimer = setTimeout(async () => {
-    const mensajesJuntos = bufferMensajes.get(chatId);
+    const mensajesJuntos = bufferMensajes.get(chatId) || [texto];
     const textoUnido = mensajesJuntos.join("\n");
     
-    bot.sendMessage(chatId, "⏳ Analizando...");
+    bufferMensajes.delete(chatId);
+    temporizadores.delete(chatId);
+    mensajesEspera.delete(chatId);
 
     const apiKey = userData.gemini_api_key; 
     let respuesta = await procesarConIA(apiKey, mensajesJuntos, userData);
 
-    // Extraemos si la IA generó una nota de [MEMORIA: ...] para guardarla en Firebase
+    // 1. Extraer nota de [MEMORIA: ...] si existe
     let nuevoResumen = null;
     const matchMemoria = respuesta.match(/\[MEMORIA:(.*?)\]/i);
     if (matchMemoria) {
@@ -37,25 +51,56 @@ async function manejarMensaje(bot, msg, userData) {
       respuesta = respuesta.replace(matchMemoria[0], "").trim();
     }
 
-    // Limpiamos doble asterisco (**) por un solo asterisco (*) para que Telegram pinte negritas limpias
-    const respuestaLimpia = respuesta.replace(/\*\*/g, '*');
-    
-    try {
-      await bot.sendMessage(chatId, respuestaLimpia, { parse_mode: 'Markdown' });
-    } catch (err) {
-      // Si el usuario puso algún símbolo extraño que rompa el Markdown, lo enviamos limpio sin signos
-      await bot.sendMessage(chatId, respuestaLimpia.replace(/\*/g, ''));
+    // 2. Extraer datos de Google Calendar [CALENDAR_JSON:{...}] si existe
+    let datosCal = null;
+    const matchCal = respuesta.match(/\[CALENDAR_JSON:(\{.*?\})\]/s);
+    if (matchCal) {
+      try {
+        datosCal = JSON.parse(matchCal[1]);
+      } catch (e) {
+        console.error("Error parseando JSON de Calendar:", e);
+      }
+      respuesta = respuesta.replace(matchCal[0], "").trim();
     }
 
-    // Guardamos la conversación en Firebase para no perder el hilo
+    const respuestaLimpia = respuesta.replace(/\*\*/g, '*');
+    
+    // Si la IA está proponiendo el evento (Paso 1), guardamos los datos y ponemos un botón de confirmación rápida
+    let opcionesEnvio = { parse_mode: 'Markdown' };
+    if (datosCal && datosCal.accion === 'PROPONER') {
+      eventosPendientes.set(chatId, datosCal);
+      opcionesEnvio.reply_markup = {
+        inline_keyboard: [
+          [{ text: "✅ Sí, agendar ahora en Google Calendar", callback_data: "CONFIRMAR_EVENTO_IA" }],
+          [{ text: "❌ Cancelar", callback_data: "CANCELAR_EVENTO_IA" }]
+        ]
+      };
+    }
+
+    try {
+      await bot.sendMessage(chatId, respuestaLimpia, opcionesEnvio);
+    } catch (err) {
+      delete opcionesEnvio.parse_mode;
+      await bot.sendMessage(chatId, respuestaLimpia.replace(/\*/g, ''), opcionesEnvio);
+    }
+
+    // Si el usuario confirmó por texto ("Sí") y la IA mandó accion: GUARDAR
+    if (datosCal && datosCal.accion === 'GUARDAR') {
+      const eventoAGuardar = eventosPendientes.get(chatId) || datosCal;
+      const resultado = await agendarEvento(userData.calendar_email, eventoAGuardar);
+      if (resultado.exito) {
+        await bot.sendMessage(chatId, `🎉 <b>¡Evento pintado en tu Google Calendar!</b>\n📌 <b>${eventoAGuardar.titulo}</b> ya aparece en tu agenda.`, { parse_mode: 'HTML' });
+        eventosPendientes.delete(chatId);
+      } else {
+        await bot.sendMessage(chatId, `⚠️ <b>No pude escribir en tu Google Calendar.</b>\nDetalle: ${resultado.error}\n<i>Asegúrate de haber compartido tu calendario con el correo del bot como Editor.</i>`, { parse_mode: 'HTML' });
+      }
+    }
+
     await actualizarMemoria(chatId, textoUnido, respuestaLimpia, nuevoResumen);
 
-    bufferMensajes.delete(chatId);
-    temporizadores.delete(chatId);
-
-  }, 10000);
+  }, tiempoEspera);
 
   temporizadores.set(chatId, nuevoTimer);
 }
 
-module.exports = { manejarMensaje };
+module.exports = { manejarMensaje, eventosPendientes };

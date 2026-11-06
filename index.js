@@ -1,13 +1,14 @@
 const TelegramBot = require('node-telegram-bot-api');
 const cron = require('node-cron');
-const { manejarMensaje } = require('./handler');
+const { manejarMensaje, eventosPendientes } = require('./handler');
 const { getUser, saveUser, getAllUsers, registrarLogro } = require('./firebase');
+const { agendarEvento } = require('./calendar');
 
 const token = process.env.TELEGRAM_TOKEN;
 const bot = new TelegramBot(token, { polling: true });
 
-// 🔗 PEGA AQUÍ TUS 2 LINKS DE YOUTUBE (Ahora con HTML nunca fallarán aunque tengan guiones):
-const LINK_TUTORIAL_CALENDAR = "https://youtu.be/J2-Sp8YdWuY?si=xIhlX7AbZgzZE5NM";
+// 🔗 PEGA TUS LINKS ENTRE LAS COMILLAS (NO BORRES LAS COMILLAS DEL FINAL):
+const LINK_TUTORIAL_CALENDAR = "https://youtu.be/J2-Sp8YdWuY?si=xlhlX7AbZgzZE5NM";
 const LINK_TUTORIAL_GEMINI = "https://youtu.be/_F8ykOC6rHk?si=5a5tJS3XIn5C1OJI";
 const BOT_SERVICE_EMAIL = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gserviceaccount.com";
 
@@ -20,11 +21,10 @@ bot.setMyCommands([
   { command: 'start', description: '⚙️ Reiniciar configuración de cuenta' }
 ]);
 
-// Memorias de estado para que los cuadros editables funcionen en vivo
 const estadoRegistro = new Map(); 
 const borradoresPrioridades = new Map();
 const borradoresEventos = new Map();
-const campoEditando = new Map(); // Guarda qué botón del cuadro tocó el usuario
+const campoEditando = new Map();
 
 // ==========================================
 // CUADRO EDITOR INTERACTIVO DE PRIORIDADES
@@ -80,7 +80,7 @@ async function abrirCuadroPrioridades(chatId) {
 function obtenerTextoCuadroEvento(ev) {
   return (
     `📋 <b>CUADRO EDITOR DE EVENTO</b>\n` +
-    `<i>Toca los botones de abajo para llenar cada dato y luego dale a Agendar:</i>\n\n` +
+    `<i>Toca los botones de abajo para llenar cada dato y luego dale a Enviar:</i>\n\n` +
     `📌 <b>Título:</b> ${ev.titulo || '<i>(Toca abajo para escribir)</i>'}\n` +
     `📅 <b>Día:</b> ${ev.dia || 'Hoy'}\n` +
     `⏰ <b>Horario:</b> ${ev.horario || '<i>(Toca abajo para escribir)</i>'}\n` +
@@ -159,6 +159,44 @@ bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
 
+  // --- BOTÓN PARA CONFIRMAR Y GUARDAR EN GOOGLE CALENDAR EN 1 CLIC ---
+  if (data === 'CONFIRMAR_EVENTO_IA') {
+    await bot.answerCallbackQuery(query.id, { text: "Conectando con Google Calendar..." });
+    const eventoAGuardar = eventosPendientes.get(chatId);
+    if (!eventoAGuardar) {
+      return bot.sendMessage(chatId, "⚠️ Este evento ya fue procesado o expiró.");
+    }
+
+    await bot.sendMessage(chatId, "⏳ <i>Guardando evento en tu Google Calendar...</i>", { parse_mode: 'HTML' });
+    const userData = await getUser(chatId);
+    const resultado = await agendarEvento(userData.calendar_email, eventoAGuardar);
+
+    if (resultado.exito) {
+      eventosPendientes.delete(chatId);
+      await bot.sendMessage(chatId, 
+        `🎉 <b>¡Agendado exitosamente en tu Google Calendar!</b>\n\n` +
+        `📌 <b>Evento:</b> ${eventoAGuardar.titulo}\n` +
+        `🎨 <b>Color:</b> ${eventoAGuardar.color}\n` +
+        `✅ <i>Ya puedes verlo reflejado en tu aplicación de Google Calendar.</i>`, 
+        { parse_mode: 'HTML' }
+      );
+    } else {
+      await bot.sendMessage(chatId, 
+        `❌ <b>Error al guardar en Google Calendar:</b> ${resultado.error}\n\n` +
+        `<i>Verifica que compartiste tu calendario con <code>${BOT_SERVICE_EMAIL}</code> con el permiso "Realizar cambios y consultar todos los detalles".</i>`, 
+        { parse_mode: 'HTML' }
+      );
+    }
+    return;
+  }
+
+  if (data === 'CANCELAR_EVENTO_IA') {
+    eventosPendientes.delete(chatId);
+    await bot.answerCallbackQuery(query.id, { text: "Evento cancelado" });
+    await bot.sendMessage(chatId, "❌ Agendamiento cancelado. Dime si deseas cambiar la hora o crear otro evento.");
+    return;
+  }
+
   // --- BOTÓN PASO 2 -> PASO 3 (CONECTAR GEMINI) ---
   if (data === 'CALENDAR_COMPARTIDO') {
     await bot.answerCallbackQuery(query.id, { text: "¡Perfecto! Vamos al Paso 3." });
@@ -175,7 +213,6 @@ bot.on('callback_query', async (query) => {
     return;
   }
 
-  // --- BOTÓN PARA ABRIR EL CUADRO DE EVENTO ---
   if (data === 'ABRIR_PLANTILLA') {
     await bot.answerCallbackQuery(query.id);
     abrirCuadroEvento(chatId);
@@ -199,6 +236,7 @@ bot.on('callback_query', async (query) => {
   }
 
   if (data === 'PRIO_GUARDAR') {
+    await bot.answerCallbackQuery(query.id, { text: "Guardando prioridades..." });
     const datos = borradoresPrioridades.get(chatId) || {};
     const textoFinal = 
       `🥇 Prioridad 1: ${datos.p1 || 'No definida'}\n` +
@@ -218,7 +256,6 @@ bot.on('callback_query', async (query) => {
 
     estadoRegistro.delete(chatId);
     campoEditando.delete(chatId);
-    await bot.answerCallbackQuery(query.id, { text: "¡Prioridades guardadas!" });
 
     bot.sendMessage(chatId, 
       "🎉 <b>¡Configuración Táctica Completada!</b>\n\n" +
@@ -280,18 +317,16 @@ bot.on('callback_query', async (query) => {
   if (data.startsWith('EV_COLOR_')) {
     const colorElegido = data.replace('EV_COLOR_', '');
     const ev = borradoresEventos.get(chatId);
+    await bot.answerCallbackQuery(query.id, { text: `Color seleccionado: ${colorElegido}` });
     if (ev) {
       ev.color = colorElegido;
-      try {
-        await bot.editMessageText(obtenerTextoCuadroEvento(ev), {
-          chat_id: chatId,
-          message_id: ev.messageId,
-          parse_mode: 'HTML',
-          reply_markup: obtenerTecladoEvento()
-        });
-      } catch (e) {}
+      // Volvemos a mostrar el cuadro actualizado abajo para que el usuario lo vea al instante sin subir el chat
+      const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(ev), {
+        parse_mode: 'HTML',
+        reply_markup: obtenerTecladoEvento()
+      });
+      ev.messageId = sent.message_id;
     }
-    await bot.answerCallbackQuery(query.id, { text: `Color: ${colorElegido}` });
     return;
   }
 
@@ -303,7 +338,7 @@ bot.on('callback_query', async (query) => {
         show_alert: true 
       });
     }
-    await bot.answerCallbackQuery(query.id, { text: "Enviando evento a KAIROS AI..." });
+    await bot.answerCallbackQuery(query.id, { text: "Procesando evento..." });
     campoEditando.delete(chatId);
 
     const textoEstructurado = 
@@ -317,7 +352,8 @@ bot.on('callback_query', async (query) => {
 
     const userData = await getUser(chatId);
     if (userData && userData.registrado) {
-      manejarMensaje(bot, { chat: { id: chatId }, text: textoEstructurado }, userData);
+      // true = ¡Es instantáneo! No espera 10 segundos porque ya presionó el botón Enviar
+      manejarMensaje(bot, { chat: { id: chatId }, text: textoEstructurado }, userData, true);
     } else {
       bot.sendMessage(chatId, "⚠️ Primero completa tu registro con /start");
     }
@@ -360,16 +396,12 @@ bot.on('message', async (msg) => {
       datos[edicion.campo] = texto.trim();
       borradoresPrioridades.set(chatId, datos);
 
-      try {
-        await bot.editMessageText(obtenerTextoCuadroPrioridades(datos), {
-          chat_id: chatId,
-          message_id: datos.messageId,
-          parse_mode: 'HTML',
-          reply_markup: obtenerTecladoPrioridades()
-        });
-      } catch (e) {
-        await abrirCuadroPrioridades(chatId);
-      }
+      // Enviamos el cuadro actualizado abajo para que lo vea al instante
+      const sent = await bot.sendMessage(chatId, obtenerTextoCuadroPrioridades(datos), {
+        parse_mode: 'HTML',
+        reply_markup: obtenerTecladoPrioridades()
+      });
+      datos.messageId = sent.message_id;
       return;
     }
 
@@ -378,23 +410,18 @@ bot.on('message', async (msg) => {
       ev[edicion.campo] = texto.trim();
       borradoresEventos.set(chatId, ev);
 
-      try {
-        await bot.editMessageText(obtenerTextoCuadroEvento(ev), {
-          chat_id: chatId,
-          message_id: ev.messageId,
-          parse_mode: 'HTML',
-          reply_markup: obtenerTecladoEvento()
-        });
-      } catch (e) {
-        await abrirCuadroEvento(chatId);
-      }
+      // Enviamos el cuadro actualizado abajo para que lo vea al instante
+      const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(ev), {
+        parse_mode: 'HTML',
+        reply_markup: obtenerTecladoEvento()
+      });
+      ev.messageId = sent.message_id;
       return;
     }
   }
 
   const estadoActual = estadoRegistro.get(chatId);
 
-  // PASO 2: Recibe el correo -> Muestra instrucciones + Video 1 + Botón
   if (estadoActual === 'ESPERANDO_CORREO') {
     await saveUser(chatId, { calendar_email: texto.trim() });
     estadoRegistro.set(chatId, 'CONFIRMAR_CALENDAR');
@@ -420,7 +447,6 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  // Si está en CONFIRMAR_CALENDAR y escribe texto en vez de tocar el botón, le sale el Paso 3
   if (estadoActual === 'CONFIRMAR_CALENDAR') {
     estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     bot.sendMessage(chatId,
@@ -432,7 +458,6 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  // PASO 3: Recibe la API Key -> Abre el Cuadro Editor de Prioridades
   if (estadoActual === 'ESPERANDO_API_KEY') {
     if (texto.trim().length < 15) {
       return bot.sendMessage(chatId, "⚠️ Eso no parece una API Key válida de Google AI Studio. Por favor pega tu llave larga aquí:");
@@ -445,7 +470,6 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  // Si en el PASO 4 el usuario decide escribir sus prioridades en un párrafo libre sin usar los botones del cuadro
   if (estadoActual === 'ESPERANDO_DESAFIOS') {
     const usuarioPrevio = await getUser(chatId);
     await saveUser(chatId, { 
@@ -472,11 +496,10 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  // --- FLUJO NORMAL (Usuario ya registrado hablando con la IA) ---
   const userData = await getUser(chatId);
   
   if (userData && userData.registrado) {
-    manejarMensaje(bot, msg, userData);
+    manejarMensaje(bot, msg, userData, false);
   } else {
     bot.sendMessage(chatId, "⚠️ Aún no has terminado tu configuración. Escribe /start para comenzar paso a paso.");
   }
