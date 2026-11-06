@@ -1,43 +1,59 @@
-const { procesarConIA } = require("./gemini");
+  const { procesarConIA } = require("./gemini");
+const { actualizarMemoria } = require("./firebase");
 
-// Guardaremos los mensajes y los temporizadores temporalmente en la memoria
 const bufferMensajes = new Map();
 const temporizadores = new Map();
 
 async function manejarMensaje(bot, msg, userData) {
   const chatId = msg.chat.id;
-  const texto = msg.text; // Luego adaptaremos para fotos/audios
+  const texto = msg.text;
 
-  // 1. Guardamos el mensaje en el historial temporal de este usuario
+  // 1. Guardamos el mensaje en el historial temporal de 10 segundos
   if (!bufferMensajes.has(chatId)) {
     bufferMensajes.set(chatId, []);
   }
   bufferMensajes.get(chatId).push(texto);
 
-  // 2. Si ya había una cuenta regresiva, la cancelamos porque el usuario sigue escribiendo
+  // 2. Si ya había una cuenta regresiva, la reiniciamos
   if (temporizadores.has(chatId)) {
     clearTimeout(temporizadores.get(chatId));
   }
 
-  // 3. Creamos una nueva espera de 10 segundos (10000 milisegundos)
+  // 3. Espera de 10 segundos
   const nuevoTimer = setTimeout(async () => {
-    // Si pasan los 10 segundos y no escribió nada más:
     const mensajesJuntos = bufferMensajes.get(chatId);
+    const textoUnido = mensajesJuntos.join("\n");
     
-    // Le avisamos que la IA está pensando (opcional)
-    bot.sendMessage(chatId, "⏳ Analizando tu información...");
+    bot.sendMessage(chatId, "⏳ Analizando...");
 
-    // Llamamos a Gemini usando la api key que sacamos de Firebase (userData)
     const apiKey = userData.gemini_api_key; 
-    const respuesta = await procesarConIA(apiKey, mensajesJuntos);
-    
-    bot.sendMessage(chatId, respuesta);
+    let respuesta = await procesarConIA(apiKey, mensajesJuntos, userData);
 
-    // Limpiamos el buffer para la siguiente vez
+    // Extraemos si la IA generó una nota de [MEMORIA: ...] para guardarla en Firebase
+    let nuevoResumen = null;
+    const matchMemoria = respuesta.match(/\[MEMORIA:(.*?)\]/i);
+    if (matchMemoria) {
+      nuevoResumen = matchMemoria[1].trim();
+      respuesta = respuesta.replace(matchMemoria[0], "").trim();
+    }
+
+    // Limpiamos doble asterisco (**) por un solo asterisco (*) para que Telegram pinte negritas limpias
+    const respuestaLimpia = respuesta.replace(/\*\*/g, '*');
+    
+    try {
+      await bot.sendMessage(chatId, respuestaLimpia, { parse_mode: 'Markdown' });
+    } catch (err) {
+      // Si el usuario puso algún símbolo extraño que rompa el Markdown, lo enviamos limpio sin signos
+      await bot.sendMessage(chatId, respuestaLimpia.replace(/\*/g, ''));
+    }
+
+    // Guardamos la conversación en Firebase para no perder el hilo
+    await actualizarMemoria(chatId, textoUnido, respuestaLimpia, nuevoResumen);
+
     bufferMensajes.delete(chatId);
     temporizadores.delete(chatId);
 
-  }, 10000); // 10 segundos
+  }, 10000);
 
   temporizadores.set(chatId, nuevoTimer);
 }

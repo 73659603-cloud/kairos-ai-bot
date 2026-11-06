@@ -1,6 +1,5 @@
 const admin = require("firebase-admin");
 
-// Leemos las credenciales que pusiste en Railway
 const serviceAccount = process.env.FIREBASE_CREDENTIALS 
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
   : null;
@@ -20,7 +19,7 @@ const db = admin.firestore();
 async function saveUser(userId, data) {
   try {
     const userRef = db.collection('usuarios').doc(userId.toString());
-    await userRef.set(data, { merge: true }); // merge: true actualiza sin borrar lo anterior
+    await userRef.set(data, { merge: true });
     return true;
   } catch (error) {
     console.error("Error guardando en Firebase:", error);
@@ -43,4 +42,54 @@ async function getUser(userId) {
   }
 }
 
-module.exports = { db, getUser, saveUser };
+// Guardar mensajes en la memoria de Firebase y limpiar cada 7 días
+async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResumenImportante = null) {
+  try {
+    const userData = await getUser(userId);
+    if (!userData) return;
+
+    const ahora = Date.now();
+    const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
+    const inicioSemana = userData.inicio_semana || ahora;
+
+    let historial = userData.historial_activo || [];
+    let resumen = userData.resumen_memoria || "Sin resumen previo.";
+
+    // Si la IA extrajo algún dato clave nuevo para recordar siempre, actualizamos el resumen
+    if (nuevoResumenImportante) {
+      resumen = nuevoResumenImportante;
+    }
+
+    // Si ya pasaron 7 días, borramos el historial largo y dejamos solo el resumen importante
+    if (ahora - inicioSemana >= SIETE_DIAS_MS) {
+      historial = [];
+      await saveUser(userId, {
+        historial_activo: [],
+        resumen_memoria: resumen,
+        inicio_semana: ahora
+      });
+    }
+
+    // Agregamos el turno actual a la conversación
+    historial.push({
+      usuario: mensajeUsuario,
+      kairos: respuestaBot,
+      fecha: new Date().toISOString()
+    });
+
+    // Mantenemos máximo los últimos 10 intercambios activos para no gastar tokens de más
+    if (historial.length > 10) {
+      historial = historial.slice(-10);
+    }
+
+    await saveUser(userId, {
+      historial_activo: historial,
+      resumen_memoria: resumen,
+      inicio_semana: inicioSemana
+    });
+  } catch (error) {
+    console.error("Error actualizando memoria en Firebase:", error);
+  }
+}
+
+module.exports = { db, getUser, saveUser, actualizarMemoria };
