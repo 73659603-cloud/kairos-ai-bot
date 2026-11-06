@@ -92,4 +92,37 @@ async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResu
   }
 }
 
-module.exports = { db, getUser, saveUser, actualizarMemoria };
+// Obtener todos los usuarios registrados para los recordatorios de mañana y noche
+async function getAllUsers() {
+  try {
+    const snapshot = await db.collection('usuarios').where('registrado', '==', true).get();
+    const usuarios = [];
+    snapshot.forEach(doc => usuarios.push(doc.data()));
+    return usuarios;
+  } catch (error) {
+    console.error("Error obteniendo todos los usuarios:", error);
+    return [];
+  }
+}
+
+// Actualizar el contador de rendimiento en Firebase (Check-in nocturno de la Ficha de Prototipo)
+async function registrarLogro(userId, estadoCumplimiento) {
+  try {
+    const userData = await getUser(userId);
+    const metricas = userData.metricas_rendimiento || { cumplidos: 0, parciales: 0, fallidos: 0, total_checkins: 0 };
+
+    if (estadoCumplimiento === 'CUMPLIDO') metricas.cumplidos += 1;
+    if (estadoCumplimiento === 'PARCIAL') metricas.parciales += 1;
+    if (estadoCumplimiento === 'FALLIDO') metricas.fallidos += 1;
+    metricas.total_checkins += 1;
+    metricas.ultima_actualizacion = new Date().toISOString();
+
+    await saveUser(userId, { metricas_rendimiento: metricas });
+    return metricas;
+  } catch (error) {
+    console.error("Error registrando logro:", error);
+    return null;
+  }
+}
+
+module.exports = { db, getUser, saveUser, actualizarMemoria, getAllUsers, registrarLogro };

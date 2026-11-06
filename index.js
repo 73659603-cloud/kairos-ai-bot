@@ -1,12 +1,12 @@
 const TelegramBot = require('node-telegram-bot-api');
 const cron = require('node-cron');
 const { manejarMensaje } = require('./handler');
-const { getUser, saveUser } = require('./firebase');
+const { getUser, saveUser, getAllUsers, registrarLogro } = require('./firebase');
 
 const token = process.env.TELEGRAM_TOKEN;
 const bot = new TelegramBot(token, { polling: true });
 
-// 🔗 TUS 2 LINKS DE YOUTUBE:
+// 🔗 PEGA TUS LINKS ADENTRO DE LAS COMILLAS (SIN BORRAR LAS COMILLAS):
 const LINK_TUTORIAL_CALENDAR = "https://youtu.be/J2-Sp8YdWuY?si=xIhlX7AbZgzZE5NM";
 const LINK_TUTORIAL_GEMINI = "https://youtu.be/_F8ykOC6rHk?si=5a5tJS3XIn5C1OJI";
 const BOT_SERVICE_EMAIL = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gserviceaccount.com";
@@ -17,6 +17,7 @@ console.log("🤖 KAIROS AI Iniciando...");
 bot.setMyCommands([
   { command: 'plantilla', description: '📋 Abrir plantilla rápida para crear evento' },
   { command: 'prioridades', description: '🎯 Ver o actualizar mis prioridades' },
+  { command: 'probar_quizz', description: '🌙 Probar el Quizz nocturno en vivo' },
   { command: 'start', description: '⚙️ Reiniciar configuración de cuenta' }
 ]);
 
@@ -124,6 +125,22 @@ bot.on('callback_query', async (query) => {
     estadoRegistro.set(chatId, 'ESPERANDO_DESAFIOS');
     enviarCuadroPrioridades(chatId);
   }
+
+  // Botones del Quizz Nocturno (Actualiza el contador en Firebase)
+  if (data.startsWith('QUIZZ_')) {
+    const resultado = data.replace('QUIZZ_', ''); // CUMPLIDO, PARCIAL o FALLIDO
+    const metricas = await registrarLogro(chatId, resultado);
+    await bot.answerCallbackQuery(query.id, { text: "¡Progreso guardado en Firebase!" });
+
+    if (metricas) {
+      bot.sendMessage(chatId,
+        `📊 *Check-in Nocturno Registrado*\n` +
+        `✅ Días al 100%: *${metricas.cumplidos}* | ⚠️ Parciales: *${metricas.parciales}* | ❌ Pendientes: *${metricas.fallidos}*\n\n` +
+        `💬 *Opcional:* Si deseas, cuéntame brevemente qué imprevisto tuviste hoy o qué quedó pendiente para reprogramarlo mañana. Si no, ¡a descansar! 🌙`,
+        { parse_mode: 'Markdown' }
+      );
+    }
+  }
 });
 
 function enviarCuadroPrioridades(chatId) {
@@ -199,14 +216,15 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  // PASO 4: Guarda las prioridades y deja botón de plantilla rápida
+  // PASO 4: Guarda o actualiza las prioridades sin borrar la memoria si ya estaba registrado
   if (estadoActual === 'ESPERANDO_DESAFIOS') {
+    const usuarioPrevio = await getUser(chatId);
     await saveUser(chatId, { 
       prioridades_texto: texto, 
       registrado: true,
-      inicio_semana: Date.now(),
-      historial_activo: [],
-      resumen_memoria: `Prioridades iniciales: ${texto}`
+      inicio_semana: (usuarioPrevio && usuarioPrevio.inicio_semana) ? usuarioPrevio.inicio_semana : Date.now(),
+      historial_activo: (usuarioPrevio && usuarioPrevio.historial_activo) ? usuarioPrevio.historial_activo : [],
+      resumen_memoria: `Prioridades vigentes: ${texto}`
     });
     estadoRegistro.delete(chatId);
     
@@ -237,3 +255,59 @@ bot.on('message', async (msg) => {
     bot.sendMessage(chatId, "⚠️ Aún no has terminado tu configuración. Escribe /start para comenzar paso a paso.");
   }
 });
+
+// ==========================================
+// COMANDO PARA DEMOSTRAR EL QUIZZ EN VIVO (/probar_quizz)
+// ==========================================
+bot.onText(/\/probar_quizz/, (msg) => {
+  enviarQuizzNocturno(msg.chat.id);
+});
+
+function enviarQuizzNocturno(chatId) {
+  bot.sendMessage(chatId,
+    "🌙 *CHECK-IN NOCTURNO KAIROS AI*\n\n" +
+    "¡Terminó el día! Para actualizar tu *Contador de Rendimiento*, marca cómo te fue hoy con tus bloques prioritarios:",
+    {
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "✅ Cumplí todas mis prioridades", callback_data: "QUIZZ_CUMPLIDO" }],
+          [{ text: "⚠️ Cumplí solo una parte", callback_data: "QUIZZ_PARCIAL" }],
+          [{ text: "❌ Hoy tuve imprevistos / No pude", callback_data: "QUIZZ_FALLIDO" }]
+        ]
+      }
+    }
+  );
+}
+
+// ==========================================
+// RUTINAS AUTOMÁTICAS DIARIAS (MAÑANA Y NOCHE - HORA PERÚ)
+// ==========================================
+
+// 1. INICIO DEL DÍA (7:30 AM): Motivación + Recordatorio de Matriz + ¿Deseas editar hoy?
+cron.schedule('30 7 * * *', async () => {
+  console.log("☀️ Enviando recordatorio matutino...");
+  const usuarios = await getAllUsers();
+  for (const u of usuarios) {
+    if (u.chat_id) {
+      bot.sendMessage(u.chat_id,
+        "☀️ *¡Buenos días! Es hora de ganar el día con KAIROS AI* ⚡\n\n" +
+        "🎯 *Recuerda tu Matriz de Prioridades:*\n" +
+        `${u.prioridades_texto}\n\n` +
+        "📅 *¿Deseas agendar o hacer alguna edición en tu calendario de hoy?* Escríbeme tus cambios o usa /plantilla.",
+        { parse_mode: 'Markdown' }
+      );
+    }
+  }
+}, { timezone: "America/Lima" });
+
+// 2. FINAL DEL DÍA (9:00 PM / 21:00): Quizz de cumplimiento para Firebase
+cron.schedule('0 21 * * *', async () => {
+  console.log("🌙 Enviando Quizz nocturno...");
+  const usuarios = await getAllUsers();
+  for (const u of usuarios) {
+    if (u.chat_id) {
+      enviarQuizzNocturno(u.chat_id);
+    }
+  }
+}, { timezone: "America/Lima" });

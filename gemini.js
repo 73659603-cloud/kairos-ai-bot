@@ -12,6 +12,13 @@ async function procesarConIA(apiKeyUsuario, textosAgrupados, userData) {
     const resumenMemoria = userData.resumen_memoria || "Sin resumen previo.";
     const historial = userData.historial_activo || [];
 
+    // Obtenemos fecha, día de la semana y hora exacta de Perú en vivo
+    const ahoraPeru = new Date().toLocaleString("es-PE", { 
+      timeZone: "America/Lima", 
+       dateStyle: "full", 
+      timeStyle: "short" 
+    });
+
     // Formateamos los últimos mensajes para que la IA nunca olvide el hilo de la conversación
     const textoHistorial = historial.length > 0
       ? historial.map(h => `Estudiante: ${h.usuario}\nKAIROS AI: ${h.kairos}`).join("\n---\n")
@@ -19,6 +26,9 @@ async function procesarConIA(apiKeyUsuario, textosAgrupados, userData) {
 
     const promptCompleto = `
 ${reglasBase}
+
+=== FECHA Y HORA EXACTA ACTUAL (PERÚ) ===
+Hoy es: ${ahoraPeru} (Usa esta fecha y hora como referencia exacta para calcular "hoy", "mañana", "en 1 hora", etc.)
 
 === PERFIL Y PRIORIDADES DEL ESTUDIANTE (FIREBASE) ===
 ${prioridades}
