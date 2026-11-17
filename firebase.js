@@ -14,12 +14,16 @@ if (serviceAccount) {
 }
 
 const db = admin.firestore();
+const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Guardar o actualizar datos de un usuario
+// Guardar o actualizar datos de un usuario (actualiza siempre su última actividad)
 async function saveUser(userId, data) {
   try {
     const userRef = db.collection('usuarios').doc(userId.toString());
-    await userRef.set(data, { merge: true });
+    await userRef.set({
+      ...data,
+      ultima_actividad: Date.now()
+    }, { merge: true });
     return true;
   } catch (error) {
     console.error("Error guardando en Firebase:", error);
@@ -42,42 +46,33 @@ async function getUser(userId) {
   }
 }
 
-// Guardar mensajes en la memoria de Firebase y limpiar cada 7 días
+// Guardar mensajes en la memoria de Firebase y comprimir cada 7 días
 async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResumenImportante = null) {
   try {
     const userData = await getUser(userId);
     if (!userData) return;
 
     const ahora = Date.now();
-    const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
-    const inicioSemana = userData.inicio_semana || ahora;
-
+    let inicioSemana = userData.inicio_semana || ahora;
     let historial = userData.historial_activo || [];
     let resumen = userData.resumen_memoria || "Sin resumen previo.";
 
-    // Si la IA extrajo algún dato clave nuevo para recordar siempre, actualizamos el resumen
     if (nuevoResumenImportante) {
       resumen = nuevoResumenImportante;
     }
 
-    // Si ya pasaron 7 días, borramos el historial largo y dejamos solo el resumen importante
+    // Si ya pasaron 7 días, limpiamos el historial largo y reiniciamos el contador semanal correctamente
     if (ahora - inicioSemana >= SIETE_DIAS_MS) {
       historial = [];
-      await saveUser(userId, {
-        historial_activo: [],
-        resumen_memoria: resumen,
-        inicio_semana: ahora
-      });
+      inicioSemana = ahora;
     }
 
-    // Agregamos el turno actual a la conversación
     historial.push({
       usuario: mensajeUsuario,
       kairos: respuestaBot,
       fecha: new Date().toISOString()
     });
 
-    // Mantenemos máximo los últimos 10 intercambios activos para no gastar tokens de más
     if (historial.length > 10) {
       historial = historial.slice(-10);
     }
@@ -92,7 +87,7 @@ async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResu
   }
 }
 
-// Obtener todos los usuarios registrados para los recordatorios de mañana y noche
+// Obtener todos los usuarios registrados
 async function getAllUsers() {
   try {
     const snapshot = await db.collection('usuarios').where('registrado', '==', true).get();
@@ -105,10 +100,35 @@ async function getAllUsers() {
   }
 }
 
-// Actualizar el contador de rendimiento en Firebase (Check-in nocturno de la Ficha de Prototipo)
+// Eliminar automáticamente de Firebase a los usuarios que lleven 7 días inactivos
+async function limpiarUsuariosInactivos() {
+  try {
+    const ahora = Date.now();
+    const snapshot = await db.collection('usuarios').get();
+    let eliminados = 0;
+
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      const ultimaVez = data.ultima_actividad || data.inicio_semana || 0;
+      if (ultimaVez > 0 && (ahora - ultimaVez >= SIETE_DIAS_MS)) {
+        await doc.ref.delete();
+        eliminados++;
+      }
+    }
+    if (eliminados > 0) {
+      console.log(`🧹 Limpieza Firebase: ${eliminados} usuario(s) inactivo(s) por 7 días eliminado(s).`);
+    }
+  } catch (error) {
+    console.error("Error limpiando usuarios inactivos:", error);
+  }
+}
+
+// Actualizar el contador de rendimiento en Firebase (Check-in nocturno)
 async function registrarLogro(userId, estadoCumplimiento) {
   try {
     const userData = await getUser(userId);
+    if (!userData) return null;
+
     const metricas = userData.metricas_rendimiento || { cumplidos: 0, parciales: 0, fallidos: 0, total_checkins: 0 };
 
     if (estadoCumplimiento === 'CUMPLIDO') metricas.cumplidos += 1;
@@ -125,4 +145,12 @@ async function registrarLogro(userId, estadoCumplimiento) {
   }
 }
 
-module.exports = { db, getUser, saveUser, actualizarMemoria, getAllUsers, registrarLogro };
+module.exports = { 
+  db, 
+  getUser, 
+  saveUser, 
+  actualizarMemoria, 
+  getAllUsers, 
+  registrarLogro, 
+  limpiarUsuariosInactivos 
+};

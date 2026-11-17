@@ -1,32 +1,31 @@
 const TelegramBot = require('node-telegram-bot-api');
 const cron = require('node-cron');
 const { manejarMensaje, eventosPendientes, activarModoPausa, ejecutarAnalisisBuffer } = require('./handler');
-const { getUser, saveUser, getAllUsers, registrarLogro, actualizarMemoria } = require('./firebase');
+const { getUser, saveUser, getAllUsers, registrarLogro, actualizarMemoria, limpiarUsuariosInactivos } = require('./firebase');
 const { agendarEvento, leerCalendarioDia } = require('./calendar');
 
 const token = process.env.TELEGRAM_TOKEN;
 const bot = new TelegramBot(token, { polling: true });
 
-// 🔗 TUS 2 LINKS DE YOUTUBE (Mantén tu segundo link en la línea 11):
+// 🔗 TUS 2 LINKS DE TUTORIALES:
 const LINK_TUTORIAL_CALENDAR = "https://youtu.be/J2-Sp8YdWuY?si=xlhlX7AbZgzZE5NM";
-const LINK_TUTORIAL_GEMINI = "https://aistudio.google.com/app/apikey";
+const LINK_TUTORIAL_GEMINI = "https://youtu.be/pChPDe87ltw?si=iLv4fC2iukN6jxsi";
 const BOT_SERVICE_EMAIL = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gserviceaccount.com";
 
 console.log("🤖 KAIROS AI Iniciando...");
 
 bot.setMyCommands([
-  { command: 'mi_dia', description: '☀️ Ver mi calendario de hoy y editar' },
-  { command: 'probar_quizz', description: '🌙 Revisión nocturna de mi calendario de hoy' },
-  { command: 'pausa', description: '⏸️ Acumular varios audios/fotos antes de analizar' },
-  { command: 'procesar', description: '🚀 Analizar todo lo acumulado de golpe' },
-  { command: 'plantilla', description: '📋 Abrir cuadro editor para crear evento' },
-  { command: 'prioridades', description: '🎯 Ver o editar mis prioridades' },
-  { command: 'start', description: '⚙️ Reiniciar configuración de cuenta' }
+  { command: 'mi_dia', description: '☀️ Ver mi agenda de hoy en Calendar' },
+  { command: 'pausa', description: '⏸️ Pausar para explicar mi día o enviar varios archivos' },
+  { command: 'procesar', description: '🚀 Procesar todo lo enviado en pausa' },
+  { command: 'guia', description: '📘 Guía rápida de todo lo que puedes pedirme' },
+  { command: 'prioridades', description: '🎯 Ver o editar mi Matriz de Prioridades' },
+  { command: 'probar_quizz', description: '🌙 Iniciar revisión nocturna del día' },
+  { command: 'start', description: '⚙️ reiniciar cuenta' }
 ]);
 
 const estadoRegistro = new Map(); 
 const borradoresPrioridades = new Map();
-const borradoresEventos = new Map();
 const campoEditando = new Map();
 
 // =========================================================================
@@ -52,7 +51,7 @@ bot.onText(/\/heldyn/, async (msg) => {
   estadoRegistro.delete(chatId);
   campoEditando.delete(chatId);
 
-  bot.sendMessage(chatId, "🔒 <b>Modo Personal Maestro Activado.</b>\nTus 6 niveles, tu detector de excusas y tu ancla de realidad ya están cargados en tu perfil privado de Firebase.", { parse_mode: 'HTML' });
+  bot.sendMessage(chatId, "🔒 <b>Modo Personal Maestro Activado.</b>\nTu jerarquía de 6 niveles y tus parámetros de enfoque ya están activos.", { parse_mode: 'HTML' });
 });
 
 bot.onText(/\/demo/, async (msg) => {
@@ -73,11 +72,39 @@ bot.onText(/\/demo/, async (msg) => {
   estadoRegistro.delete(chatId);
   campoEditando.delete(chatId);
 
-  bot.sendMessage(chatId, "🎓 <b>Modo Exposición Universitaria Activado.</b>\nTu perfil y tu historial quedaron limpios con datos académicos de ejemplo para mostrar en clase. (Cuando termines de exponer, escribe /heldyn para volver a tu modo personal).", { parse_mode: 'HTML' });
+  bot.sendMessage(chatId, "🎓 <b>Modo Exposición Activado.</b>\nPerfil académico estándar cargado en limpio.", { parse_mode: 'HTML' });
 });
 
 // ==========================================
-// COMANDOS DEL MODO 2 (/pausa y /procesar)
+// COMANDO /guia (CERO GASTO DE IA - REFERENCIA RÁPIDA Y SERIA)
+// ==========================================
+function enviarGuiaUso(chatId) {
+  const textoGuia = 
+    `📘 <b>GUÍA DE CAPACIDADES DE KAIROS AI</b>\n\n` +
+    `Puedes hablarme por <b>nota de voz</b>, <b>texto</b> o enviarme <b>imágenes</b> (horarios, sílabos o capturas).\n\n` +
+    `<b>1. Asesoría y Organización del Día</b>\n` +
+    `Cuéntame qué pendientes tienes hoy (o usa /pausa para enviarme varios audios/fotos). Analizaré tus horas libres en Google Calendar y tu Matriz para recomendarte cómo dividir tu día.\n\n` +
+    `<b>2. Agendamiento Rápido vs. Detallado</b>\n` +
+    `• <b>Rápido:</b> Solo indica <i>Título y Hora</i> (ej. <i>"Hoy de 4 a 5 pm estudiar Cálculo"</i>).\n` +
+    `• <b>Detallado:</b> Puedes especificar cualquiera de estos parámetros:\n` +
+    `  📌 <b>Título</b> del bloque\n` +
+    `  📅 <b>Día o repetición</b> (ej. <i>hoy, mañana, o repetir por 3 semanas</i>)\n` +
+    `  ⏰ <b>Horario</b> de inicio y fin\n` +
+    `  🔔 <b>Notificación</b> (ej. <i>15 min antes, 1 hora antes</i>)\n` +
+    `  🎨 <b>Color oficial:</b> <i>Tomate (Rojo), Mandarina (Naranja), Plátano (Amarillo), Albahaca (Verde oscuro), Salvia (Verde menta), Pavo real (Celeste), Arándano (Azul), Lavanda (Lila), Uva (Morado), Flamenco (Rosa) o Grafito (Gris)</i>\n` +
+    `  📝 <b>Descripción</b> o notas internas del evento\n\n` +
+    `<b>3. Editar o Eliminar Eventos</b>\n` +
+    `Pídeme modificar cualquier evento existente (cambiar hora, color, título, aviso o descripción) o eliminar bloques cancelados.`;
+
+  bot.sendMessage(chatId, textoGuia, { parse_mode: 'HTML' });
+}
+
+bot.onText(/\/guia/, (msg) => {
+  enviarGuiaUso(msg.chat.id);
+});
+
+// ==========================================
+// COMANDOS DE PAUSA Y PROCESAMIENTO
 // ==========================================
 bot.onText(/\/pausa/, (msg) => {
   activarModoPausa(bot, msg.chat.id);
@@ -93,17 +120,17 @@ bot.onText(/\/procesar/, async (msg) => {
 });
 
 // ==========================================
-// CUADRO EDITOR INTERACTIVO DE PRIORIDADES
+// CUADRO EDITOR DE PRIORIDADES
 // ==========================================
 function obtenerTextoCuadroPrioridades(datos) {
   return (
-    `🎯 <b>CUADRO EDITOR DE PRIORIDADES</b>\n` +
-    `<i>Toca cualquier botón de abajo para rellenar ese campo, o simplemente envíame un audio/texto libre con tus metas:</i>\n\n` +
+    `🎯 <b>MATRIZ DE PRIORIDADES</b>\n` +
+    `<i>Selecciona un campo abajo para editarlo, o envíame un audio/texto directo con tus metas:</i>\n\n` +
     `🥇 <b>Prioridad 1 (Urgente/Estudios):</b> ${datos.p1 || '<i>(Sin definir)</i>'}\n` +
     `🥈 <b>Prioridad 2 (Salud/Hábitos):</b> ${datos.p2 || '<i>(Sin definir)</i>'}\n` +
-    `🥉 <b>Prioridad 3 (Personal/Otros):</b> ${datos.p3 || '<i>(Sin definir)</i>'}\n` +
+    `🥉 <b>Prioridad 3 (Proyectos/Otros):</b> ${datos.p3 || '<i>(Sin definir)</i>'}\n` +
     `⏰ <b>Horario fijo ocupado:</b> ${datos.horario || '<i>(Sin definir)</i>'}\n` +
-    `⏳ <b>Mayor problema de tiempo:</b> ${datos.problema || '<i>(Sin definir)</i>'}`
+    `⏳ <b>Principal obstáculo a vencer:</b> ${datos.problema || '<i>(Sin definir)</i>'}`
   );
 }
 
@@ -111,18 +138,18 @@ function obtenerTecladoPrioridades() {
   return {
     inline_keyboard: [
       [
-        { text: "🥇 Editar Prioridad 1", callback_data: "PRIO_CAMPO_p1" },
-        { text: "🥈 Editar Prioridad 2", callback_data: "PRIO_CAMPO_p2" }
+        { text: "🥇 Prioridad 1", callback_data: "PRIO_CAMPO_p1" },
+        { text: "🥈 Prioridad 2", callback_data: "PRIO_CAMPO_p2" }
       ],
       [
-        { text: "🥉 Editar Prioridad 3", callback_data: "PRIO_CAMPO_p3" },
-        { text: "⏰ Horario Ocupado", callback_data: "PRIO_CAMPO_horario" }
+        { text: "🥉 Prioridad 3", callback_data: "PRIO_CAMPO_p3" },
+        { text: "⏰ Horario Fijo", callback_data: "PRIO_CAMPO_horario" }
       ],
       [
-        { text: "⏳ Mi problema de tiempo", callback_data: "PRIO_CAMPO_problema" }
+        { text: "⏳ Obstáculo a vencer", callback_data: "PRIO_CAMPO_problema" }
       ],
       [
-        { text: "✅ GUARDAR MIS PRIORIDADES", callback_data: "PRIO_GUARDAR" }
+        { text: "✅ Guardar Prioridades", callback_data: "PRIO_GUARDAR" }
       ]
     ]
   };
@@ -140,68 +167,13 @@ async function abrirCuadroPrioridades(chatId) {
   datos.messageId = sent.message_id;
 }
 
-// ==========================================
-// CUADRO EDITOR INTERACTIVO DE EVENTOS (/plantilla)
-// ==========================================
-function obtenerTextoCuadroEvento(ev) {
-  return (
-    `📋 <b>CUADRO EDITOR DE EVENTO</b>\n` +
-    `<i>Toca los botones de abajo para llenar cada dato y luego dale a Enviar (o mándame un audio directo):</i>\n\n` +
-    `📌 <b>Título:</b> ${ev.titulo || '<i>(Toca abajo para escribir)</i>'}\n` +
-    `📅 <b>Día:</b> ${ev.dia || 'Hoy'}\n` +
-    `⏰ <b>Horario:</b> ${ev.horario || '<i>(Toca abajo para escribir)</i>'}\n` +
-    `🔔 <b>Notificación:</b> ${ev.aviso || '30 min antes'}\n` +
-    `🎨 <b>Color:</b> ${ev.color || 'Verde menta'}\n` +
-    `📝 <b>Descripción:</b> ${ev.desc || '<i>(Opcional)</i>'}`
-  );
-}
-
-function obtenerTecladoEvento() {
-  return {
-    inline_keyboard: [
-      [
-        { text: "📌 Poner Título", callback_data: "EV_CAMPO_titulo" },
-        { text: "📅 Cambiar Día", callback_data: "EV_CAMPO_dia" }
-      ],
-      [
-        { text: "⏰ Poner Horario", callback_data: "EV_CAMPO_horario" },
-        { text: "🔔 Cambiar Aviso", callback_data: "EV_CAMPO_aviso" }
-      ],
-      [
-        { text: "🎨 Elegir Color", callback_data: "EV_ELEGIR_COLOR" },
-        { text: "📝 Descripción", callback_data: "EV_CAMPO_desc" }
-      ],
-      [
-        { text: "🚀 ENVIAR EVENTO A KAIROS AI", callback_data: "EV_ENVIAR" }
-      ]
-    ]
-  };
-}
-
-async function abrirCuadroEvento(chatId) {
-  const nuevoEv = { titulo: '', dia: 'Hoy', horario: '', aviso: '30 min antes', color: 'Verde menta', desc: '' };
-  borradoresEventos.set(chatId, nuevoEv);
-  const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(nuevoEv), {
-    parse_mode: 'HTML',
-    reply_markup: obtenerTecladoEvento()
-  });
-  nuevoEv.messageId = sent.message_id;
-}
-
-// ==========================================
-// COMANDOS PÚBLICOS PRINCIPALES
-// ==========================================
-bot.onText(/\/plantilla/, (msg) => {
-  abrirCuadroEvento(msg.chat.id);
-});
-
 bot.onText(/\/prioridades/, async (msg) => {
   const chatId = msg.chat.id;
   const userData = await getUser(chatId);
   if (!userData || !userData.registrado) {
     return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
   }
-  await bot.sendMessage(chatId, `🎯 <b>Tus prioridades guardadas actualmente:</b>\n\n${userData.prioridades_texto}`, { parse_mode: 'HTML' });
+  await bot.sendMessage(chatId, `🎯 <b>Prioridades actuales:</b>\n\n${userData.prioridades_texto}`, { parse_mode: 'HTML' });
   abrirCuadroPrioridades(chatId);
 });
 
@@ -212,22 +184,21 @@ bot.onText(/\/start/, async (msg) => {
   estadoRegistro.set(chatId, 'ESPERANDO_CORREO');
   
   bot.sendMessage(chatId, 
-    "¡Hola! Soy <b>KAIROS AI</b> ⚡, tu asistente táctico universitario.\n\n" +
-    "<b>PASO 1 de 4:</b> Por favor, escribe tu correo de <b>Google Calendar</b> (ej. tu.correo@gmail.com):", 
+    "<b>KAIROS AI</b> ⚡\nAsistente Táctico de Organización Académica.\n\n" +
+    "<b>PASO 1 de 4:</b> Ingresa tu correo de <b>Google Calendar</b> (ej. usuario@gmail.com):", 
     { parse_mode: 'HTML' }
   );
 });
 
 // ==========================================
-// MANEJADOR DE TODOS LOS BOTONES INTERACTIVOS
+// MANEJADOR DE BOTONES INTERACTIVOS
 // ==========================================
 bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
 
-  // --- BOTÓN DEL MODO 2: PROCESAR TODA LA COLA ACUMULADA ---
   if (data === 'PROCESAR_COLA_MANUAL') {
-    await bot.answerCallbackQuery(query.id, { text: "Analizando todo el paquete..." });
+    await bot.answerCallbackQuery(query.id, { text: "Procesando..." });
     const userData = await getUser(chatId);
     if (!userData || !userData.registrado) {
       return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
@@ -236,27 +207,34 @@ bot.on('callback_query', async (query) => {
     return;
   }
 
-  // --- BOTÓN PARA CONFIRMAR Y GUARDAR 1 O VARIOS EVENTOS EN GOOGLE CALENDAR ---
+  if (data === 'ABRIR_GUIA') {
+    await bot.answerCallbackQuery(query.id);
+    enviarGuiaUso(chatId);
+    return;
+  }
+
   if (data === 'CONFIRMAR_EVENTO_IA') {
-    await bot.answerCallbackQuery(query.id, { text: "Conectando con Google Calendar..." });
+    await bot.answerCallbackQuery(query.id, { text: "Actualizando Google Calendar..." });
     const pendientes = eventosPendientes.get(chatId);
     if (!pendientes) {
-      return bot.sendMessage(chatId, "⚠️ Estos eventos ya fueron procesados o expiraron.");
+      return bot.sendMessage(chatId, "⚠️ Esta solicitud ya fue procesada.");
     }
 
     const listaEventos = Array.isArray(pendientes) ? pendientes : [pendientes];
-    await bot.sendMessage(chatId, `⏳ <i>Guardando ${listaEventos.length} evento(s) en tu Google Calendar...</i>`, { parse_mode: 'HTML' });
+    await bot.sendMessage(chatId, `⏳ <i>Aplicando ${listaEventos.length} cambio(s) en Google Calendar...</i>`, { parse_mode: 'HTML' });
     const userData = await getUser(chatId);
 
     let exitos = 0;
-    let nombresAgendados = [];
+    let detalleCambios = [];
     let ultimoError = "";
 
     for (const ev of listaEventos) {
       const resultado = await agendarEvento(userData.calendar_email, ev);
       if (resultado.exito) {
         exitos++;
-        nombresAgendados.push(`• <b>${ev.titulo}</b> (${ev.color || 'Verde menta'})`);
+        const op = (ev.operacion || 'CREAR').toUpperCase();
+        const etiquetaOp = op === 'ELIMINAR' ? '🗑️ Eliminado' : (op === 'EDITAR' ? '✏️ Editado' : '📌 Agendado');
+        detalleCambios.push(`• ${etiquetaOp}: <b>${ev.titulo}</b>`);
       } else {
         ultimoError = resultado.error;
       }
@@ -265,15 +243,14 @@ bot.on('callback_query', async (query) => {
     if (exitos > 0) {
       eventosPendientes.delete(chatId);
       await bot.sendMessage(chatId, 
-        `🎉 <b>¡${exitos} Evento(s) agendado(s) exitosamente en tu Google Calendar!</b>\n\n` +
-        `${nombresAgendados.join('\n')}\n\n` +
-        `✅ <i>Ya puedes verlos reflejados en tu aplicación de Google Calendar.</i>`, 
+        `✅ <b>Google Calendar actualizado (${exitos} bloque(s)):</b>\n\n` +
+        `${detalleCambios.join('\n')}`, 
         { parse_mode: 'HTML' }
       );
     } else {
       await bot.sendMessage(chatId, 
-        `❌ <b>Error al guardar en Google Calendar:</b> ${ultimoError}\n\n` +
-        `<i>Verifica que compartiste tu calendario con <code>${BOT_SERVICE_EMAIL}</code> con el permiso "Realizar cambios y consultar todos los detalles".</i>`, 
+        `❌ <b>No se pudo actualizar Google Calendar:</b> ${ultimoError}\n\n` +
+        `<i>Verifica haber compartido tu calendario con <code>${BOT_SERVICE_EMAIL}</code> con permiso de edición.</i>`, 
         { parse_mode: 'HTML' }
       );
     }
@@ -283,57 +260,49 @@ bot.on('callback_query', async (query) => {
   if (data === 'CANCELAR_EVENTO_IA') {
     eventosPendientes.delete(chatId);
     await bot.answerCallbackQuery(query.id, { text: "Cancelado" });
-    await bot.sendMessage(chatId, "❌ Agendamiento cancelado. Mándame un audio o texto si deseas cambiar los horarios.");
+    await bot.sendMessage(chatId, "❌ Operación cancelada. Indícame si deseas realizar otro ajuste.");
     return;
   }
 
-  // --- BOTÓN PASO 2 -> PASO 3 (CONECTAR GEMINI) ---
   if (data === 'CALENDAR_COMPARTIDO') {
-    await bot.answerCallbackQuery(query.id, { text: "¡Perfecto! Vamos al Paso 3." });
+    await bot.answerCallbackQuery(query.id);
     estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     campoEditando.delete(chatId);
 
     await bot.sendMessage(chatId,
-      "🔑 <b>PASO 3 de 4: Conecta tu IA Gratuita (Gemini)</b>\n\n" +
-      "Genera tu clave en Google AI Studio y pégala aquí en el chat.\n\n" +
-      `🎥 <b>¿No sabes cómo sacarla? Mira este tutorial rápido:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
-      "👇 <b>Escribe o pega tu API Key de Gemini ahora:</b>",
+      "🔑 <b>PASO 3 de 4: Conexión con Google AI Studio</b>\n\n" +
+      "Genera tu API Key gratuita de Gemini y pégala en este chat.\n\n" +
+      `🎥 <b>Guía en video:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
+      "👇 <b>Ingresa tu API Key de Gemini:</b>",
       { parse_mode: 'HTML' }
     );
     return;
   }
 
-  if (data === 'ABRIR_PLANTILLA') {
-    await bot.answerCallbackQuery(query.id);
-    abrirCuadroEvento(chatId);
-    return;
-  }
-
-  // --- BOTONES DEL CUADRO EDITOR DE PRIORIDADES ---
   if (data.startsWith('PRIO_CAMPO_')) {
     const campo = data.replace('PRIO_CAMPO_', '');
     const nombres = {
       p1: '🥇 Prioridad 1 (Urgente/Estudios)',
       p2: '🥈 Prioridad 2 (Salud/Hábitos)',
-      p3: '🥉 Prioridad 3 (Personal/Otros)',
-      horario: '⏰ Tu horario fijo ocupado (ej. 7am a 12pm)',
-      problema: '⏳ Tu mayor problema de tiempo'
+      p3: '🥉 Prioridad 3 (Proyectos/Otros)',
+      horario: '⏰ Tu horario fijo ocupado',
+      problema: '⏳ Tu principal obstáculo de tiempo'
     };
     campoEditando.set(chatId, { tipo: 'PRIORIDAD', campo });
     await bot.answerCallbackQuery(query.id);
-    bot.sendMessage(chatId, `✍️ Escribe ahora <b>${nombres[campo]}</b>:`, { parse_mode: 'HTML' });
+    bot.sendMessage(chatId, `✍️ Ingresa <b>${nombres[campo]}</b>:`, { parse_mode: 'HTML' });
     return;
   }
 
   if (data === 'PRIO_GUARDAR') {
-    await bot.answerCallbackQuery(query.id, { text: "Guardando prioridades..." });
+    await bot.answerCallbackQuery(query.id, { text: "Guardando..." });
     const datos = borradoresPrioridades.get(chatId) || {};
     const textoFinal = 
       `🥇 Prioridad 1: ${datos.p1 || 'No definida'}\n` +
       `🥈 Prioridad 2: ${datos.p2 || 'No definida'}\n` +
       `🥉 Prioridad 3: ${datos.p3 || 'No definida'}\n` +
       `⏰ Horario ocupado: ${datos.horario || 'No definido'}\n` +
-      `⏳ Problema de tiempo: ${datos.problema || 'No definido'}`;
+      `⏳ Obstáculo a vencer: ${datos.problema || 'No definido'}`;
 
     const usuarioPrevio = await getUser(chatId);
     await saveUser(chatId, { 
@@ -348,17 +317,15 @@ bot.on('callback_query', async (query) => {
     campoEditando.delete(chatId);
 
     bot.sendMessage(chatId, 
-      "🎉 <b>¡Configuración Táctica Completada!</b>\n\n" +
-      "Tus prioridades quedaron guardadas en Firebase.\n\n" +
-      "💡 <b>¿Cómo agendar un evento ahora?</b>\n" +
-      "• Envíame una <b>nota de voz</b>, un <b>texto libre</b> o una <b>foto</b> de tu horario.\n" +
-      "• Usa /pausa si quieres enviarme varios archivos juntos antes de que analice.\n" +
-      "• O toca el botón de abajo (o /plantilla) para abrir el <b>Cuadro Editor de Eventos</b>.",
+      "✅ <b>Configuración completada.</b>\n\n" +
+      "• Envíame un <b>audio</b>, <b>texto</b> o <b>imagen</b> para organizar tu día o gestionar tus eventos.\n" +
+      "• Usa /pausa cuando quieras explicarme tu día en varios mensajes antes de procesar.\n" +
+      "• Usa /guia para ver todas las funciones disponibles.",
       {
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
-            [{ text: "📋 Abrir Cuadro Editor de Evento", callback_data: "ABRIR_PLANTILLA" }]
+            [{ text: "📘 Ver Guía de Funciones", callback_data: "ABRIR_GUIA" }]
           ]
         }
       }
@@ -366,90 +333,7 @@ bot.on('callback_query', async (query) => {
     return;
   }
 
-  // --- BOTONES DEL CUADRO EDITOR DE EVENTOS ---
-  if (data.startsWith('EV_CAMPO_')) {
-    const campo = data.replace('EV_CAMPO_', '');
-    const nombres = {
-      titulo: '📌 el Título del evento (ej. Ver película / Estudiar Mate)',
-      dia: '📅 el Día (ej. Hoy / Mañana / Viernes 10)',
-      horario: '⏰ el Horario de inicio a fin (ej. 1:30pm a 4:00pm)',
-      aviso: '🔔 cuándo quieres la notificación (ej. 30 min antes / 1 hora antes)',
-      desc: '📝 la Descripción del evento'
-    };
-    campoEditando.set(chatId, { tipo: 'EVENTO', campo });
-    await bot.answerCallbackQuery(query.id);
-    bot.sendMessage(chatId, `✍️ Escribe <b>${nombres[campo]}</b>:`, { parse_mode: 'HTML' });
-    return;
-  }
-
-  if (data === 'EV_ELEGIR_COLOR') {
-    await bot.answerCallbackQuery(query.id);
-    bot.sendMessage(chatId, "🎨 <b>Elige un color para tu evento:</b>", {
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "🟢 Verde menta", callback_data: "EV_COLOR_Verde menta" },
-            { text: "🔴 Rojo", callback_data: "EV_COLOR_Rojo" }
-          ],
-          [
-            { text: "🔵 Azul", callback_data: "EV_COLOR_Azul" },
-            { text: "🟡 Amarillo", callback_data: "EV_COLOR_Amarillo" }
-          ],
-          [
-            { text: "🟣 Morado", callback_data: "EV_COLOR_Morado" }
-          ]
-        ]
-      }
-    });
-    return;
-  }
-
-  if (data.startsWith('EV_COLOR_')) {
-    const colorElegido = data.replace('EV_COLOR_', '');
-    const ev = borradoresEventos.get(chatId);
-    await bot.answerCallbackQuery(query.id, { text: `Color seleccionado: ${colorElegido}` });
-    if (ev) {
-      ev.color = colorElegido;
-      const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(ev), {
-        parse_mode: 'HTML',
-        reply_markup: obtenerTecladoEvento()
-      });
-      ev.messageId = sent.message_id;
-    }
-    return;
-  }
-
-  if (data === 'EV_ENVIAR') {
-    const ev = borradoresEventos.get(chatId);
-    if (!ev || !ev.titulo || !ev.horario) {
-      return bot.answerCallbackQuery(query.id, { 
-        text: "⚠️ Por favor llena al menos el Título y el Horario en el cuadro.", 
-        show_alert: true 
-      });
-    }
-    await bot.answerCallbackQuery(query.id, { text: "Procesando evento..." });
-    campoEditando.delete(chatId);
-
-    const textoEstructurado = 
-      `Quiero agendar este evento:\n` +
-      `- Título: ${ev.titulo}\n` +
-      `- Día: ${ev.dia}\n` +
-      `- Horario: ${ev.horario}\n` +
-      `- Notificación: ${ev.aviso}\n` +
-      `- Color: ${ev.color}\n` +
-      `- Descripción: ${ev.desc || 'Sin descripción adicional'}`;
-
-    const userData = await getUser(chatId);
-    if (userData && userData.registrado) {
-      manejarMensaje(bot, { chat: { id: chatId }, text: textoEstructurado }, userData, true);
-    } else {
-      bot.sendMessage(chatId, "⚠️ Primero completa tu registro con /start");
-    }
-    return;
-  }
-
-  // --- BOTONES DEL QUIZZ NOCTURNO PERSONALIZADO CON GUARDADO EN MEMORIA ---
+  // --- BOTONES DEL QUIZZ NOCTURNO CON ACTIVACIÓN AUTOMÁTICA DE PAUSA ---
   if (data.startsWith('QUIZZ_')) {
     const resultado = data.replace('QUIZZ_', '');
     const metricas = await registrarLogro(chatId, resultado);
@@ -458,23 +342,35 @@ bot.on('callback_query', async (query) => {
       ? await leerCalendarioDia(userData.calendar_email)
       : "Sin eventos registrados hoy";
 
-    await bot.answerCallbackQuery(query.id, { text: "¡Revisión guardada en Firebase!" });
+    await bot.answerCallbackQuery(query.id, { text: "Registro actualizado" });
 
     if (metricas) {
-      const resumenRevision = 
-        `📊 <b>Revisión Nocturna Guardada en Firebase</b>\n` +
-        `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
-        `💬 <b>Cuéntame por audio o texto:</b> ¿Qué bloque de hoy te faltó o quieres mover para mañana? (Ya dejé tus eventos de hoy cargados en mi memoria para reprogramarlos al toque).`;
-
-      await bot.sendMessage(chatId, resumenRevision, { parse_mode: 'HTML' });
-
-      // Guardamos en el historial de Firebase los eventos de hoy y cómo le fue para que la IA lo sepa si el usuario le habla después
       const textoPlanoEventos = agendaHoy.replace(/<[^>]*>/g, '');
       await actualizarMemoria(
         chatId,
-        `[Check-in Nocturno del Estudiante: ${resultado}] Eventos que tenía hoy en Calendar:\n${textoPlanoEventos}`,
-        "Revisión nocturna registrada. Quedo atento por si deseas reprogramar algún bloque pendiente para mañana."
+        `[Revisión Nocturna: ${resultado}] Bloques del día en Calendar:\n${textoPlanoEventos}`,
+        "Revisión nocturna registrada."
       );
+
+      // Si cumplió todo, cerramos con sobriedad
+      if (resultado === 'CUMPLIDO') {
+        return bot.sendMessage(
+          chatId,
+          `📊 <b>Revisión Nocturna Registrada</b>\n` +
+          `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
+          `Jornada completada con éxito. Descansa para mañana.`,
+          { parse_mode: 'HTML' }
+        );
+      }
+
+      // Si fue PARCIAL o FALLIDO, activamos automáticamente el Modo Pausa para escuchar qué pasó y reprogramar
+      const mensajePausaQuizz = 
+        `📊 <b>Revisión Nocturna Registrada</b>\n` +
+        `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
+        `⏸️ <b>Pausa activada. Te escucho.</b>\n` +
+        `Envíame por audio o texto qué bloques sí cumpliste, cuáles quedaron pendientes y el motivo. Cuando termines, presiona <b>Procesar</b> para reorganizar tu agenda de mañana.`;
+
+      activarModoPausa(bot, chatId, mensajePausaQuizz);
     }
   }
 });
@@ -506,19 +402,6 @@ bot.on('message', async (msg) => {
       datos.messageId = sent.message_id;
       return;
     }
-
-    if (edicion.tipo === 'EVENTO') {
-      const ev = borradoresEventos.get(chatId) || {};
-      ev[edicion.campo] = texto.trim();
-      borradoresEventos.set(chatId, ev);
-
-      const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(ev), {
-        parse_mode: 'HTML',
-        reply_markup: obtenerTecladoEvento()
-      });
-      ev.messageId = sent.message_id;
-      return;
-    }
   }
 
   const estadoActual = estadoRegistro.get(chatId);
@@ -528,19 +411,19 @@ bot.on('message', async (msg) => {
     estadoRegistro.set(chatId, 'CONFIRMAR_CALENDAR');
     
     bot.sendMessage(chatId, 
-      "📅 <b>PASO 2 de 4: Conecta tu Google Calendar</b>\n\n" +
-      "1️⃣ Copia este correo:\n" +
+      "📅 <b>PASO 2 de 4: Permiso en Google Calendar</b>\n\n" +
+      "1️⃣ Copia este correo de servicio:\n" +
       `<code>${BOT_SERVICE_EMAIL}</code>\n\n` +
-      "2️⃣ Entra a tu Google Calendar &gt; <b>Configuración</b> &gt; <b>Compartido con</b> y agrégalo.\n\n" +
-      "3️⃣ Selecciona el permiso exacto:\n" +
+      "2️⃣ En Google Calendar ve a <b>Configuración</b> &gt; <b>Compartido con</b> y agrégalo.\n\n" +
+      "3️⃣ Asígnale el permiso:\n" +
       "🔘 <b>\"Realizar cambios y consultar todos los detalles del evento\"</b>\n\n" +
-      `🎥 <b>¿Dudas de cómo hacerlo en el celular? Mira este video rápido:</b>\n${LINK_TUTORIAL_CALENDAR}\n\n` +
-      "Cuando le hayas dado a Guardar en tu Calendar, presiona el botón verde de abajo 👇:",
+      `🎥 <b>Guía en video:</b>\n${LINK_TUTORIAL_CALENDAR}\n\n` +
+      "Una vez guardado, presiona el botón de confirmación 👇:",
       {
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
-            [{ text: "✅ Ya compartí mi Calendar con ese permiso", callback_data: "CALENDAR_COMPARTIDO" }]
+            [{ text: "✅ Permiso configurado en Calendar", callback_data: "CALENDAR_COMPARTIDO" }]
           ]
         }
       }
@@ -551,9 +434,9 @@ bot.on('message', async (msg) => {
   if (estadoActual === 'CONFIRMAR_CALENDAR' && texto) {
     estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     bot.sendMessage(chatId,
-      "🔑 <b>PASO 3 de 4: Conecta tu IA Gratuita (Gemini)</b>\n\n" +
-      `🎥 <b>Tutorial de cómo crear tu clave en Google AI Studio:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
-      "👇 <b>Escribe o pega tu API Key de Gemini ahora:</b>",
+      "🔑 <b>PASO 3 de 4: Conexión con Google AI Studio</b>\n\n" +
+      `🎥 <b>Guía en video:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
+      "👇 <b>Ingresa tu API Key de Gemini:</b>",
       { parse_mode: 'HTML' }
     );
     return;
@@ -561,12 +444,12 @@ bot.on('message', async (msg) => {
 
   if (estadoActual === 'ESPERANDO_API_KEY' && texto) {
     if (texto.trim().length < 15) {
-      return bot.sendMessage(chatId, "⚠️ Eso no parece una API Key válida de Google AI Studio. Por favor pega tu llave larga aquí:");
+      return bot.sendMessage(chatId, "⚠️ Clave no válida. Pega tu API Key completa de Google AI Studio:");
     }
     await saveUser(chatId, { gemini_api_key: texto.trim() });
     estadoRegistro.set(chatId, 'ESPERANDO_DESAFIOS');
     
-    await bot.sendMessage(chatId, "✅ <b>¡API Key guardada con éxito!</b>\n\n<b>PASO 4 de 4:</b> Ahora arma tus prioridades en el cuadro interactivo de abajo (o envíalas en un solo texto):", { parse_mode: 'HTML' });
+    await bot.sendMessage(chatId, "✅ <b>API Key registrada.</b>\n\n<b>PASO 4 de 4:</b> Define tus prioridades en el panel inferior o envíalas en un solo mensaje:", { parse_mode: 'HTML' });
     await abrirCuadroPrioridades(chatId);
     return;
   }
@@ -583,13 +466,13 @@ bot.on('message', async (msg) => {
     estadoRegistro.delete(chatId);
     
     bot.sendMessage(chatId, 
-      "🎉 <b>¡Configuración Táctica Completada!</b>\n\n" +
-      "Ya puedes enviarme <b>notas de voz</b>, <b>textos</b> o <b>fotos</b> de lo que quieres agendar, o tocar el botón de abajo para abrir el <b>Cuadro Editor de Eventos</b>:",
+      "✅ <b>Configuración completada.</b>\n\n" +
+      "Envíame un <b>audio</b>, <b>texto</b> o <b>imagen</b> para organizar tu agenda, o revisa /guia para ver todas las opciones.",
       {
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
-            [{ text: "📋 Abrir Cuadro Editor de Evento", callback_data: "ABRIR_PLANTILLA" }]
+            [{ text: "📘 Ver Guía de Funciones", callback_data: "ABRIR_GUIA" }]
           ]
         }
       }
@@ -602,70 +485,73 @@ bot.on('message', async (msg) => {
   if (userData && userData.registrado) {
     manejarMensaje(bot, msg, userData, false);
   } else {
-    bot.sendMessage(chatId, "⚠️ Aún no has terminado tu configuración. Escribe /start para comenzar paso a paso.");
+    bot.sendMessage(chatId, "⚠️ Configuración incompleta. Usa /start para iniciar.");
   }
 });
 
 // =========================================================================
-// ☀️ REPORTE MATUTINO Y 🌙 QUIZZ NOCTURNO CONECTADOS A GOOGLE CALENDAR REAL
+// ☀️ REPORTE MATUTINO (6:30 AM), 🌙 QUIZZ NOCTURNO (9:00 PM) Y LIMPIEZA
 // =========================================================================
 
 async function enviarResumenMatutino(chatId) {
-  const userData = await getUser(chatId);
-  if (!userData || !userData.registrado) {
-    return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
+  try {
+    const userData = await getUser(chatId);
+    if (!userData || !userData.registrado) return;
+
+    const agendaHoy = userData.calendar_email 
+      ? await leerCalendarioDia(userData.calendar_email, false)
+      : "Sin calendario conectado.";
+
+    const mensajeManana = 
+      `☀️ <b>REPORTE TÁCTICO DEL DÍA (6:30 AM)</b>\n\n` +
+      `📅 <b>Agenda de HOY en tu Google Calendar:</b>\n` +
+      `${agendaHoy}\n\n` +
+      `🎯 <b>Matriz de Enfoque:</b>\n` +
+      `${userData.prioridades_texto}\n\n` +
+      `🎙️ <b>¿Cómo viene tu día hoy?</b> Cuéntame por audio o texto (o usa /pausa) para recomendarte cómo dividir tus actividades y ajustar tu calendario.`;
+
+    await bot.sendMessage(chatId, mensajeManana, { parse_mode: 'HTML' });
+    await actualizarMemoria(
+      chatId,
+      "[Reporte Matutino 6:30 AM]",
+      `Agenda mostrada al inicio del día:\n${agendaHoy.replace(/<[^>]*>/g, '')}`
+    );
+  } catch (err) {
+    console.error(`Error enviando resumen matutino a ${chatId}:`, err.message);
   }
-
-  const agendaHoy = userData.calendar_email 
-    ? await leerCalendarioDia(userData.calendar_email)
-    : "Sin calendario conectado.";
-
-  const mensajeManana = 
-    `☀️ <b>¡BUENOS DÍAS! REPORTE TÁCTICO DE HOY</b> ⚡\n\n` +
-    `📅 <b>Tus bloques agendados para HOY en Google Calendar:</b>\n` +
-    `${agendaHoy}\n\n` +
-    `🎯 <b>Tu Matriz de Enfoque:</b>\n` +
-    `${userData.prioridades_texto}\n\n` +
-    `🎙️ <b>¿Harás algún cambio hoy o quieres agregar bloques de estudio/entrenamiento en tus horas libres?</b> Mándame un audio o texto.`;
-
-  await bot.sendMessage(chatId, mensajeManana, { parse_mode: 'HTML' });
-  await actualizarMemoria(
-    chatId,
-    "[Sistema Matutino]",
-    `Agenda de hoy mostrada al estudiante:\n${agendaHoy.replace(/<[^>]*>/g, '')}`
-  );
 }
 
 async function enviarQuizzNocturno(chatId) {
-  const userData = await getUser(chatId);
-  if (!userData || !userData.registrado) {
-    return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
-  }
+  try {
+    const userData = await getUser(chatId);
+    if (!userData || !userData.registrado) return;
 
-  const agendaHoy = userData.calendar_email 
-    ? await leerCalendarioDia(userData.calendar_email)
-    : "Sin calendario conectado.";
+    const agendaHoy = userData.calendar_email 
+      ? await leerCalendarioDia(userData.calendar_email, false)
+      : "Sin calendario conectado.";
 
-  await bot.sendMessage(
-    chatId,
-    `🌙 <b>REVISIÓN NOCTURNA DE TU CALENDARIO DE HOY</b>\n\n` +
-    `📅 <b>Esto es lo que tenías agendado para hoy:</b>\n` +
-    `${agendaHoy}\n\n` +
-    `🎯 <b>¿Cómo cerraste los bloques de tu agenda de hoy?</b>`,
-    {
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: "✅ Cumplí todos los bloques de hoy", callback_data: "QUIZZ_CUMPLIDO" }],
-          [{ text: "⚠️ Cumplí parcial (reprogramar pendientes)", callback_data: "QUIZZ_PARCIAL" }],
-          [{ text: "❌ Hoy tuve imprevistos / No cumplí", callback_data: "QUIZZ_FALLIDO" }]
-        ]
+    await bot.sendMessage(
+      chatId,
+      `🌙 <b>REVISIÓN NOCTURNA DE JORNADA</b>\n\n` +
+      `📅 <b>Bloques programados para hoy:</b>\n` +
+      `${agendaHoy}\n\n` +
+      `🎯 <b>Selecciona el balance de tu día:</b>`,
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "✅ Cumplí todos los bloques de hoy", callback_data: "QUIZZ_CUMPLIDO" }],
+            [{ text: "⚠️ Cumplí parcial (explicar y reprogramar)", callback_data: "QUIZZ_PARCIAL" }],
+            [{ text: "❌ No cumplí / Tuve imprevistos", callback_data: "QUIZZ_FALLIDO" }]
+          ]
+        }
       }
-    }
-  );
+    );
+  } catch (err) {
+    console.error(`Error enviando quizz nocturno a ${chatId}:`, err.message);
+  }
 }
 
-// Comandos para que puedas probar ambos en vivo cuando quieras (/mi_dia y /probar_quizz)
 bot.onText(/\/mi_dia/, (msg) => {
   enviarResumenMatutino(msg.chat.id);
 });
@@ -674,8 +560,8 @@ bot.onText(/\/probar_quizz/, (msg) => {
   enviarQuizzNocturno(msg.chat.id);
 });
 
-// 1. Aviso automático de la mañana (7:30 AM hora Perú)
-cron.schedule('30 7 * * *', async () => {
+// 1. Reporte matutino automático a las 6:30 AM (Hora Perú)
+cron.schedule('30 6 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
     if (u.chat_id) {
@@ -684,7 +570,7 @@ cron.schedule('30 7 * * *', async () => {
   }
 }, { timezone: "America/Lima" });
 
-// 2. Revisión nocturna automática (9:00 PM / 21:00 hora Perú)
+// 2. Revisión nocturna automática a las 9:00 PM / 21:00 (Hora Perú)
 cron.schedule('0 21 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
@@ -692,4 +578,9 @@ cron.schedule('0 21 * * *', async () => {
       await enviarQuizzNocturno(u.chat_id);
     }
   }
+}, { timezone: "America/Lima" });
+
+// 3. Limpieza diaria a las 3:00 AM: elimina de Firebase usuarios con 7 días de inactividad
+cron.schedule('0 3 * * *', async () => {
+  await limpiarUsuariosInactivos();
 }, { timezone: "America/Lima" });

@@ -19,10 +19,10 @@ function diagnosticarErrorGemini(error) {
     return "Permiso denegado en la API Key (Error 403).";
   }
   if (msg.includes("404") || msg.toLowerCase().includes("not found")) {
-    return "Modelo no encontrado o no habilitado (Error 404).";
+    return "Modelo no habilitado en esta cuenta (Error 404).";
   }
   if (msg.includes("429") || msg.toLowerCase().includes("quota") || msg.toLowerCase().includes("rate limit")) {
-    return "Límite de peticiones alcanzado en este modelo (Error 429).";
+    return "Límite de peticiones por minuto alcanzado (Error 429).";
   }
   if (msg.includes("503") || msg.toLowerCase().includes("overloaded") || msg.toLowerCase().includes("high demand")) {
     return "Servidor saturado por alta demanda (Error 503).";
@@ -35,7 +35,7 @@ function diagnosticarErrorGemini(error) {
 
 async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
   if (!apiKeyUsuario || apiKeyUsuario.trim().length < 15) {
-    return "⚠️ [DIAGNÓSTICO]: Tu API Key guardada en Firebase está vacía o incompleta. Usa /start para actualizarla.";
+    return "⚠️ *Diagnóstico:* Tu API Key guardada está incompleta. Usa /start para actualizarla.";
   }
 
   const textos = [];
@@ -61,9 +61,9 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
   const historial = userData.historial_activo || [];
   const metricas = userData.metricas_rendimiento || { cumplidos: 0, parciales: 0, fallidos: 0, total_checkins: 0 };
 
-  // Leemos en tiempo real los eventos de HOY del Google Calendar del usuario
+  // Leemos en tiempo real los eventos de HOY con sus IDs internos para permitir edición y eliminación
   const eventosHoyCalendar = userData.calendar_email 
-    ? await leerCalendarioDia(userData.calendar_email) 
+    ? await leerCalendarioDia(userData.calendar_email, true) 
     : "Sin correo de calendario configurado.";
 
   const ahoraPeru = new Date().toLocaleString("es-PE", { 
@@ -80,16 +80,16 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
 ${reglasBase}
 
 === FECHA Y HORA EXACTA ACTUAL (PERÚ) ===
-Hoy es: ${ahoraPeru} (Usa esta fecha y hora como referencia exacta para calcular "hoy", "mañana", "3 semanas seguidas", etc.)
+Hoy es: ${ahoraPeru}
 
-=== AGENDA REAL DE HOY EN SU GOOGLE CALENDAR ===
+=== AGENDA REAL DE HOY EN SU GOOGLE CALENDAR (CON IDs PARA EDITAR/ELIMINAR) ===
 ${eventosHoyCalendar}
 
 === PERFIL Y PRIORIDADES DEL ESTUDIANTE (FIREBASE) ===
 ${prioridades}
 
 === REGISTRO DE PROGRESO Y VICTORIAS EN FIREBASE (EVIDENCIA REAL) ===
-Días cumplidos al 100%: ${metricas.cumplidos} | Días parciales: ${metricas.parciales} | Días fallidos: ${metricas.fallidos} | Check-ins totales: ${metricas.total_checkins}
+Días cumplidos al 100%: ${metricas.cumplidos} | Días parciales: ${metricas.parciales} | Días pendientes: ${metricas.fallidos} | Check-ins totales: ${metricas.total_checkins}
 
 === RESUMEN DE MEMORIA IMPORTANTE (LARGO PLAZO) ===
 ${resumenMemoria}
@@ -127,10 +127,10 @@ ${mensajeActual}
   }
 
   return (
-    `⚠️ *Diagnóstico exacto de conexión IA:*\n` +
-    `Probé los 4 modelos gratuitos en cascada y ningún servidor respondió:\n\n` +
+    `⚠️ *Diagnóstico del sistema IA:*\n` +
+    `Los 4 modelos gratuitos reportaron saturación temporal:\n\n` +
     `${registroFallos.join("\n")}\n\n` +
-    `💡 *Solución:* Dale 15 segundos de respiro o verifica tu clave con /start.`
+    `Por favor, intenta nuevamente en 15 segundos.`
   );
 }
 
