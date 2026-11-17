@@ -4,33 +4,31 @@ const serviceAccount = process.env.FIREBASE_CREDENTIALS
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
   : null;
 
-// Los 11 colores oficiales exactos de la API de Google Calendar
 const COLORES_CALENDAR = {
-  'lavanda': '1',     // Lavender (Lila / Violeta claro)
-  'salvia': '2',      // Sage (Verde menta)
+  'lavanda': '1',
+  'salvia': '2',
   'verde menta': '2',
-  'uva': '3',         // Grape (Morado)
+  'uva': '3',
   'morado': '3',
-  'flamenco': '4',    // Flamingo (Rosado / Salmón)
+  'flamenco': '4',
   'rosado': '4',
-  'platano': '5',     // Banana (Amarillo)
+  'platano': '5',
   'amarillo': '5',
-  'mandarina': '6',   // Tangerine (Naranja)
+  'mandarina': '6',
   'naranja': '6',
-  'pavo real': '7',   // Peacock (Celeste / Turquesa)
+  'pavo real': '7',
   'celeste': '7',
-  'grafito': '8',     // Graphite (Gris)
+  'grafito': '8',
   'gris': '8',
-  'arandano': '9',    // Blueberry (Azul intenso)
+  'arandano': '9',
   'azul': '9',
-  'albahaca': '10',   // Basil (Verde oscuro)
+  'albahaca': '10',
   'verde': '10',
-  'tomate': '11',     // Tomato (Rojo)
+  'tomate': '11',
   'rojo': '11'
 };
 
 function obtenerColorId(colorTexto = '') {
-  // Quitamos tildes para comparar sin fallos
   const c = colorTexto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
   if (COLORES_CALENDAR[c]) return COLORES_CALENDAR[c];
 
@@ -47,18 +45,15 @@ function obtenerColorId(colorTexto = '') {
   if (c.includes('uva') || c.includes('morad') || c.includes('violet') || c.includes('purpur')) return '3';
   if (c.includes('grafit') || c.includes('gris') || c.includes('negro') || c.includes('plomo')) return '8';
 
-  return '2'; // Verde menta (Salvia) por defecto
+  return '2';
 }
 
-// Asegura que la fecha siempre tenga el huso horario de Perú (-05:00) que exige Google Calendar
 function normalizarFechaPeru(fechaStr) {
   if (!fechaStr) return null;
   let limpia = fechaStr.trim();
-  // Si solo tiene YYYY-MM-DDTHH:mm, le agregamos los segundos :00
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(limpia)) {
     limpia += ':00';
   }
-  // Si no termina en Z ni en -05:00, le inyectamos el huso horario de Perú
   if (!/Z$|[+-]\d{2}:\d{2}$/.test(limpia)) {
     limpia += '-05:00';
   }
@@ -80,13 +75,11 @@ function obtenerClienteCalendar() {
   return google.calendar({ version: 'v3', auth });
 }
 
-// Crear 1 o múltiples eventos reales en el Google Calendar del estudiante
 async function agendarEvento(correoUsuario, datosEvento) {
   try {
     const calendar = obtenerClienteCalendar();
     if (!calendar) throw new Error("Sin credenciales de servicio");
 
-    // Si recibe un array de varios eventos, los procesa todos en serie
     if (Array.isArray(datosEvento)) {
       let exitos = 0;
       let ultimoError = "";
@@ -110,7 +103,6 @@ async function agendarEvento(correoUsuario, datosEvento) {
     const fechaInicio = normalizarFechaPeru(datosEvento.inicio);
     let fechaFin = normalizarFechaPeru(datosEvento.fin);
 
-    // Si el usuario solo dijo la hora de inicio, le damos 1 hora de duración automática
     if (fechaInicio && (!fechaFin || new Date(fechaFin) <= new Date(fechaInicio))) {
       const dFin = new Date(new Date(fechaInicio).getTime() + 60 * 60 * 1000);
       fechaFin = dFin.toISOString();
@@ -149,20 +141,27 @@ async function agendarEvento(correoUsuario, datosEvento) {
   }
 }
 
-// Leer eventos del día y próximos días en hora de Perú
+// Lee exclusivamente los eventos de HOY (de 00:00 a 23:59 hora de Perú) para el reporte matutino y el Quizz nocturno
 async function leerCalendarioDia(correoUsuario) {
   try {
     const calendar = obtenerClienteCalendar();
     if (!calendar) return "No se pudo conectar al calendario.";
 
-    const ahora = new Date();
-    const inicioHoy = new Date(ahora.getTime() - 12 * 60 * 60 * 1000).toISOString();
-    const finSemana = new Date(ahora.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    // Obtenemos la fecha exacta de hoy en Perú (YYYY-MM-DD)
+    const partesPeru = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Lima',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+
+    const inicioHoyPeru = `${partesPeru}T00:00:00-05:00`;
+    const finHoyPeru = `${partesPeru}T23:59:59-05:00`;
 
     const res = await calendar.events.list({
       calendarId: correoUsuario.trim(),
-      timeMin: inicioHoy,
-      timeMax: finSemana,
+      timeMin: inicioHoyPeru,
+      timeMax: finHoyPeru,
       maxResults: 25,
       singleEvents: true,
       orderBy: 'startTime',
@@ -171,21 +170,21 @@ async function leerCalendarioDia(correoUsuario) {
 
     const eventos = res.data.items;
     if (!eventos || eventos.length === 0) {
-      return "El estudiante tiene el calendario libre (sin eventos próximos agendados).";
+      return "Hoy no tienes ningún bloque agendado todavía en tu Google Calendar.";
     }
 
-    return eventos.map(e => {
+    return eventos.map((e, idx) => {
       const inicio = e.start.dateTime 
-        ? new Date(e.start.dateTime).toLocaleString("es-PE", { timeZone: "America/Lima", dateStyle: "short", timeStyle: "short" })
-        : e.start.date;
+        ? new Date(e.start.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
+        : "Todo el día";
       const fin = e.end.dateTime 
-        ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", timeStyle: "short" })
+        ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
         : "";
-      return `- ${e.summary} (${inicio}${fin ? ' a ' + fin : ''})`;
+      return `${idx + 1}. 📌 <b>${e.summary}</b> (${inicio}${fin ? ' - ' + fin : ''})`;
     }).join("\n");
   } catch (error) {
     console.error("Error leyendo Calendar:", error.message);
-    return "No se pudo leer el calendario (verificar que compartió permiso de editor).";
+    return "No se pudo leer tu Google Calendar (verifica que compartiste permiso de editor).";
   }
 }
 

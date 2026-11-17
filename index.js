@@ -1,8 +1,8 @@
 const TelegramBot = require('node-telegram-bot-api');
 const cron = require('node-cron');
-const { manejarMensaje, eventosPendientes } = require('./handler');
-const { getUser, saveUser, getAllUsers, registrarLogro } = require('./firebase');
-const { agendarEvento } = require('./calendar');
+const { manejarMensaje, eventosPendientes, activarModoPausa, ejecutarAnalisisBuffer } = require('./handler');
+const { getUser, saveUser, getAllUsers, registrarLogro, actualizarMemoria } = require('./firebase');
+const { agendarEvento, leerCalendarioDia } = require('./calendar');
 
 const token = process.env.TELEGRAM_TOKEN;
 const bot = new TelegramBot(token, { polling: true });
@@ -14,11 +14,13 @@ const BOT_SERVICE_EMAIL = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gservicea
 
 console.log("🤖 KAIROS AI Iniciando...");
 
-// Menú público limpio para el profesor y compañeros
 bot.setMyCommands([
+  { command: 'mi_dia', description: '☀️ Ver mi calendario de hoy y editar' },
+  { command: 'probar_quizz', description: '🌙 Revisión nocturna de mi calendario de hoy' },
+  { command: 'pausa', description: '⏸️ Acumular varios audios/fotos antes de analizar' },
+  { command: 'procesar', description: '🚀 Analizar todo lo acumulado de golpe' },
   { command: 'plantilla', description: '📋 Abrir cuadro editor para crear evento' },
   { command: 'prioridades', description: '🎯 Ver o editar mis prioridades' },
-  { command: 'probar_quizz', description: '🌙 Probar el Quizz nocturno en vivo' },
   { command: 'start', description: '⚙️ Reiniciar configuración de cuenta' }
 ]);
 
@@ -31,7 +33,6 @@ const campoEditando = new Map();
 // 🔒 COMANDOS SECRETOS EXCLUSIVOS PARA TI (NO APARECEN EN EL MENÚ PÚBLICO)
 // =========================================================================
 
-// 1. Escribe /heldyn en el chat para activar tu configuración personal maestra en 1 segundo
 bot.onText(/\/heldyn/, async (msg) => {
   const chatId = msg.chat.id;
   const perfilMaestroBenjamin = 
@@ -54,7 +55,6 @@ bot.onText(/\/heldyn/, async (msg) => {
   bot.sendMessage(chatId, "🔒 <b>Modo Personal Maestro Activado.</b>\nTus 6 niveles, tu detector de excusas y tu ancla de realidad ya están cargados en tu perfil privado de Firebase.", { parse_mode: 'HTML' });
 });
 
-// 2. Escribe /demo antes de proyectar tu pantalla en clase para poner un perfil genérico de exposición
 bot.onText(/\/demo/, async (msg) => {
   const chatId = msg.chat.id;
   const perfilDemoClase = 
@@ -77,7 +77,23 @@ bot.onText(/\/demo/, async (msg) => {
 });
 
 // ==========================================
-// CUADRO EDITOR INTERACTIVO DE PRIORIDADES (PÚBLICO GENERAL)
+// COMANDOS DEL MODO 2 (/pausa y /procesar)
+// ==========================================
+bot.onText(/\/pausa/, (msg) => {
+  activarModoPausa(bot, msg.chat.id);
+});
+
+bot.onText(/\/procesar/, async (msg) => {
+  const chatId = msg.chat.id;
+  const userData = await getUser(chatId);
+  if (!userData || !userData.registrado) {
+    return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
+  }
+  await ejecutarAnalisisBuffer(bot, chatId, userData);
+});
+
+// ==========================================
+// CUADRO EDITOR INTERACTIVO DE PRIORIDADES
 // ==========================================
 function obtenerTextoCuadroPrioridades(datos) {
   return (
@@ -209,6 +225,17 @@ bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
 
+  // --- BOTÓN DEL MODO 2: PROCESAR TODA LA COLA ACUMULADA ---
+  if (data === 'PROCESAR_COLA_MANUAL') {
+    await bot.answerCallbackQuery(query.id, { text: "Analizando todo el paquete..." });
+    const userData = await getUser(chatId);
+    if (!userData || !userData.registrado) {
+      return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
+    }
+    await ejecutarAnalisisBuffer(bot, chatId, userData);
+    return;
+  }
+
   // --- BOTÓN PARA CONFIRMAR Y GUARDAR 1 O VARIOS EVENTOS EN GOOGLE CALENDAR ---
   if (data === 'CONFIRMAR_EVENTO_IA') {
     await bot.answerCallbackQuery(query.id, { text: "Conectando con Google Calendar..." });
@@ -325,7 +352,8 @@ bot.on('callback_query', async (query) => {
       "Tus prioridades quedaron guardadas en Firebase.\n\n" +
       "💡 <b>¿Cómo agendar un evento ahora?</b>\n" +
       "• Envíame una <b>nota de voz</b>, un <b>texto libre</b> o una <b>foto</b> de tu horario.\n" +
-      "• O toca el botón de abajo (o /plantilla) si prefieres usar el <b>Cuadro Editor de Eventos</b>.",
+      "• Usa /pausa si quieres enviarme varios archivos juntos antes de que analice.\n" +
+      "• O toca el botón de abajo (o /plantilla) para abrir el <b>Cuadro Editor de Eventos</b>.",
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -421,18 +449,31 @@ bot.on('callback_query', async (query) => {
     return;
   }
 
-  // --- BOTONES DEL QUIZZ NOCTURNO ---
+  // --- BOTONES DEL QUIZZ NOCTURNO PERSONALIZADO CON GUARDADO EN MEMORIA ---
   if (data.startsWith('QUIZZ_')) {
     const resultado = data.replace('QUIZZ_', '');
     const metricas = await registrarLogro(chatId, resultado);
-    await bot.answerCallbackQuery(query.id, { text: "¡Progreso guardado en Firebase!" });
+    const userData = await getUser(chatId);
+    const agendaHoy = (userData && userData.calendar_email)
+      ? await leerCalendarioDia(userData.calendar_email)
+      : "Sin eventos registrados hoy";
+
+    await bot.answerCallbackQuery(query.id, { text: "¡Revisión guardada en Firebase!" });
 
     if (metricas) {
-      bot.sendMessage(chatId,
-        `📊 <b>Check-in Nocturno Registrado</b>\n` +
+      const resumenRevision = 
+        `📊 <b>Revisión Nocturna Guardada en Firebase</b>\n` +
         `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
-        `💬 <b>Opcional:</b> Si deseas, cuéntame brevemente por audio o texto qué imprevisto tuviste hoy o qué quedó pendiente para reprogramarlo mañana. Si no, ¡a descansar! 🌙`,
-        { parse_mode: 'HTML' }
+        `💬 <b>Cuéntame por audio o texto:</b> ¿Qué bloque de hoy te faltó o quieres mover para mañana? (Ya dejé tus eventos de hoy cargados en mi memoria para reprogramarlos al toque).`;
+
+      await bot.sendMessage(chatId, resumenRevision, { parse_mode: 'HTML' });
+
+      // Guardamos en el historial de Firebase los eventos de hoy y cómo le fue para que la IA lo sepa si el usuario le habla después
+      const textoPlanoEventos = agendaHoy.replace(/<[^>]*>/g, '');
+      await actualizarMemoria(
+        chatId,
+        `[Check-in Nocturno del Estudiante: ${resultado}] Eventos que tenía hoy en Calendar:\n${textoPlanoEventos}`,
+        "Revisión nocturna registrada. Quedo atento por si deseas reprogramar algún bloque pendiente para mañana."
       );
     }
   }
@@ -449,7 +490,6 @@ bot.on('message', async (msg) => {
   if (texto && texto.startsWith('/')) return;
   if (!texto && !tieneMultimedia) return;
 
-  // 1. ¿El usuario está editando un campo dentro de un Cuadro Interactivo?
   if (texto && campoEditando.has(chatId)) {
     const edicion = campoEditando.get(chatId);
     campoEditando.delete(chatId);
@@ -566,50 +606,90 @@ bot.on('message', async (msg) => {
   }
 });
 
-// ==========================================
-// QUIZZ NOCTURNO Y RUTINAS AUTOMÁTICAS
-// ==========================================
-bot.onText(/\/probar_quizz/, (msg) => {
-  enviarQuizzNocturno(msg.chat.id);
-});
+// =========================================================================
+// ☀️ REPORTE MATUTINO Y 🌙 QUIZZ NOCTURNO CONECTADOS A GOOGLE CALENDAR REAL
+// =========================================================================
 
-function enviarQuizzNocturno(chatId) {
-  bot.sendMessage(chatId,
-    "🌙 <b>CHECK-IN NOCTURNO KAIROS AI</b>\n\n" +
-    "¡Terminó el día! Para actualizar tu <b>Contador de Rendimiento</b>, marca cómo te fue hoy con tus bloques prioritarios:",
+async function enviarResumenMatutino(chatId) {
+  const userData = await getUser(chatId);
+  if (!userData || !userData.registrado) {
+    return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
+  }
+
+  const agendaHoy = userData.calendar_email 
+    ? await leerCalendarioDia(userData.calendar_email)
+    : "Sin calendario conectado.";
+
+  const mensajeManana = 
+    `☀️ <b>¡BUENOS DÍAS! REPORTE TÁCTICO DE HOY</b> ⚡\n\n` +
+    `📅 <b>Tus bloques agendados para HOY en Google Calendar:</b>\n` +
+    `${agendaHoy}\n\n` +
+    `🎯 <b>Tu Matriz de Enfoque:</b>\n` +
+    `${userData.prioridades_texto}\n\n` +
+    `🎙️ <b>¿Harás algún cambio hoy o quieres agregar bloques de estudio/entrenamiento en tus horas libres?</b> Mándame un audio o texto.`;
+
+  await bot.sendMessage(chatId, mensajeManana, { parse_mode: 'HTML' });
+  await actualizarMemoria(
+    chatId,
+    "[Sistema Matutino]",
+    `Agenda de hoy mostrada al estudiante:\n${agendaHoy.replace(/<[^>]*>/g, '')}`
+  );
+}
+
+async function enviarQuizzNocturno(chatId) {
+  const userData = await getUser(chatId);
+  if (!userData || !userData.registrado) {
+    return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
+  }
+
+  const agendaHoy = userData.calendar_email 
+    ? await leerCalendarioDia(userData.calendar_email)
+    : "Sin calendario conectado.";
+
+  await bot.sendMessage(
+    chatId,
+    `🌙 <b>REVISIÓN NOCTURNA DE TU CALENDARIO DE HOY</b>\n\n` +
+    `📅 <b>Esto es lo que tenías agendado para hoy:</b>\n` +
+    `${agendaHoy}\n\n` +
+    `🎯 <b>¿Cómo cerraste los bloques de tu agenda de hoy?</b>`,
     {
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: [
-          [{ text: "✅ Cumplí todas mis prioridades", callback_data: "QUIZZ_CUMPLIDO" }],
-          [{ text: "⚠️ Cumplí solo una parte", callback_data: "QUIZZ_PARCIAL" }],
-          [{ text: "❌ Hoy tuve imprevistos / No pude", callback_data: "QUIZZ_FALLIDO" }]
+          [{ text: "✅ Cumplí todos los bloques de hoy", callback_data: "QUIZZ_CUMPLIDO" }],
+          [{ text: "⚠️ Cumplí parcial (reprogramar pendientes)", callback_data: "QUIZZ_PARCIAL" }],
+          [{ text: "❌ Hoy tuve imprevistos / No cumplí", callback_data: "QUIZZ_FALLIDO" }]
         ]
       }
     }
   );
 }
 
+// Comandos para que puedas probar ambos en vivo cuando quieras (/mi_dia y /probar_quizz)
+bot.onText(/\/mi_dia/, (msg) => {
+  enviarResumenMatutino(msg.chat.id);
+});
+
+bot.onText(/\/probar_quizz/, (msg) => {
+  enviarQuizzNocturno(msg.chat.id);
+});
+
+// 1. Aviso automático de la mañana (7:30 AM hora Perú)
 cron.schedule('30 7 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
     if (u.chat_id) {
-      bot.sendMessage(u.chat_id,
-        "☀️ <b>¡Buenos días! Es hora de ganar el día con KAIROS AI</b> ⚡\n\n" +
-        "🎯 <b>Recuerda tu Matriz de Prioridades:</b>\n" +
-        `${u.prioridades_texto}\n\n` +
-        "📅 <b>¿Deseas agendar o hacer alguna edición en tu calendario de hoy?</b> Envíame un audio, texto o usa /plantilla.",
-        { parse_mode: 'HTML' }
-      );
+      await enviarResumenMatutino(u.chat_id);
     }
   }
 }, { timezone: "America/Lima" });
 
+// 2. Revisión nocturna automática (9:00 PM / 21:00 hora Perú)
 cron.schedule('0 21 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
     if (u.chat_id) {
-      enviarQuizzNocturno(u.chat_id);
+      await enviarQuizzNocturno(u.chat_id);
     }
   }
 }, { timezone: "America/Lima" });
