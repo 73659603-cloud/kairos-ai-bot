@@ -7,16 +7,17 @@ const { agendarEvento } = require('./calendar');
 const token = process.env.TELEGRAM_TOKEN;
 const bot = new TelegramBot(token, { polling: true });
 
-// 🔗 PEGA TUS LINKS ENTRE LAS COMILLAS (NO BORRES LAS COMILLAS DEL FINAL):
+// 🔗 TUS 2 LINKS DE YOUTUBE (Mantén tu segundo link en la línea 11):
 const LINK_TUTORIAL_CALENDAR = "https://youtu.be/J2-Sp8YdWuY?si=xlhlX7AbZgzZE5NM";
-const LINK_TUTORIAL_GEMINI = "https://youtu.be/_F8ykOC6rHk?si=5a5tJS3XIn5C1OJI";
+const LINK_TUTORIAL_GEMINI = "https://aistudio.google.com/app/apikey";
 const BOT_SERVICE_EMAIL = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gserviceaccount.com";
 
 console.log("🤖 KAIROS AI Iniciando...");
 
+// Menú público limpio para el profesor y compañeros
 bot.setMyCommands([
   { command: 'plantilla', description: '📋 Abrir cuadro editor para crear evento' },
-  { command: 'prioridades', description: '🎯 Abrir cuadro editor de mis prioridades' },
+  { command: 'prioridades', description: '🎯 Ver o editar mis prioridades' },
   { command: 'probar_quizz', description: '🌙 Probar el Quizz nocturno en vivo' },
   { command: 'start', description: '⚙️ Reiniciar configuración de cuenta' }
 ]);
@@ -26,13 +27,62 @@ const borradoresPrioridades = new Map();
 const borradoresEventos = new Map();
 const campoEditando = new Map();
 
+// =========================================================================
+// 🔒 COMANDOS SECRETOS EXCLUSIVOS PARA TI (NO APARECEN EN EL MENÚ PÚBLICO)
+// =========================================================================
+
+// 1. Escribe /heldyn en el chat para activar tu configuración personal maestra en 1 segundo
+bot.onText(/\/heldyn/, async (msg) => {
+  const chatId = msg.chat.id;
+  const perfilMaestroBenjamin = 
+    `🥇 Prioridad 1 (Misión Beca - Universidad - No Negociable Diario): Mantener notas sobresalientes en Ing. de Sistemas y prepararme con anticipación para las evaluaciones continuas cada 4 semanas (bloques de 45-60 min).\n` +
+    `🥈 Prioridad 2 (Físico, Aseo y Confianza - No Negociable Diario): Bajar de 88kg con déficit sostenible (cero calorías líquidas, caminar/entrenar 30-45 min diarios), mantener corte de pelo limpio, aseo impecable y postura segura para elevar mi confianza personal y social.\n` +
+    `🥉 Prioridad 3 (Emprendimiento FLUXIA - 3 bloques por semana): Avanzar mi agencia de automatización con IA (fluxiaperu.com) y prospección B2B sin descuidar la beca.\n` +
+    `🏅 Prioridad 4 (Heldyn Audio - Bloques de fin de semana): Crear contenido para mi canal de YouTube (1.44K+ suscriptores, videos de 50K-76K vistas) y mejorar mi web comparadora de IEMs.\n` +
+    `🎬 Prioridad 5 (Inglés por Inmersión - 0 min extra de agenda): Consumir series, videos y entretenimiento en inglés con subtítulos en inglés.\n` +
+    `💼 Prioridad 6 (Portafolio Profesional y LinkedIn - Domingos): Documentar y publicar 1 avance semanal de lo que ya construyo (Fluxia, Heldyn Audio, bots con IA).\n\n` +
+    `⚠️ REGLA ESPECIAL DEL ENTRENADOR PERSONAL PARA ESTE USUARIO: Si este usuario pone excusas, procrastina, dice que "no ve cambios en el espejo" o minimiza sus logros diciendo que "solo usó IA", confróntalo directo. Recuérdale que ya construyó Heldyn Audio y Fluxia en 1er ciclo, que su Porqué Principal es ganar la BECA (#1) y transformar su FÍSICO y CONFIANZA (#2), y exígele cumplir solo su Piso Mínimo de hoy sin caer en la trampa del "Todo o Nada".`;
+
+  await saveUser(chatId, {
+    prioridades_texto: perfilMaestroBenjamin,
+    registrado: true,
+    resumen_memoria: "Modo Personal Maestro activo: Foco #1 Beca U, #2 Físico/Confianza (88kg), #3 Fluxia, #4 Heldyn Audio, #5 Inglés pasivo, #6 LinkedIn."
+  });
+  estadoRegistro.delete(chatId);
+  campoEditando.delete(chatId);
+
+  bot.sendMessage(chatId, "🔒 <b>Modo Personal Maestro Activado.</b>\nTus 6 niveles, tu detector de excusas y tu ancla de realidad ya están cargados en tu perfil privado de Firebase.", { parse_mode: 'HTML' });
+});
+
+// 2. Escribe /demo antes de proyectar tu pantalla en clase para poner un perfil genérico de exposición
+bot.onText(/\/demo/, async (msg) => {
+  const chatId = msg.chat.id;
+  const perfilDemoClase = 
+    `🥇 Prioridad 1 (Urgente/Estudios): Aprobar las evaluaciones continuas cada 4 semanas (Cálculo, Programación e Introducción a Ing. de Sistemas).\n` +
+    `🥈 Prioridad 2 (Salud/Hábitos): Dormir 7 horas diarias y hacer 40 minutos de deporte 4 veces por semana.\n` +
+    `🥉 Prioridad 3 (Personal/Otros): Avanzar proyectos de programación y practicar inglés.\n` +
+    `⏰ Horario ocupado: Clases de universidad por la mañana.\n` +
+    `⏳ Problema de tiempo: Procrastinación con el celular después de almorzar.`;
+
+  await saveUser(chatId, {
+    prioridades_texto: perfilDemoClase,
+    registrado: true,
+    historial_activo: [],
+    resumen_memoria: "Estudiante de 1er ciclo de Ingeniería de Sistemas enfocado en aprobar sus evaluaciones continuas."
+  });
+  estadoRegistro.delete(chatId);
+  campoEditando.delete(chatId);
+
+  bot.sendMessage(chatId, "🎓 <b>Modo Exposición Universitaria Activado.</b>\nTu perfil y tu historial quedaron limpios con datos académicos de ejemplo para mostrar en clase. (Cuando termines de exponer, escribe /heldyn para volver a tu modo personal).", { parse_mode: 'HTML' });
+});
+
 // ==========================================
-// CUADRO EDITOR INTERACTIVO DE PRIORIDADES
+// CUADRO EDITOR INTERACTIVO DE PRIORIDADES (PÚBLICO GENERAL)
 // ==========================================
 function obtenerTextoCuadroPrioridades(datos) {
   return (
     `🎯 <b>CUADRO EDITOR DE PRIORIDADES</b>\n` +
-    `<i>Toca cualquier botón de abajo para rellenar o editar ese campo:</i>\n\n` +
+    `<i>Toca cualquier botón de abajo para rellenar ese campo, o simplemente envíame un audio/texto libre con tus metas:</i>\n\n` +
     `🥇 <b>Prioridad 1 (Urgente/Estudios):</b> ${datos.p1 || '<i>(Sin definir)</i>'}\n` +
     `🥈 <b>Prioridad 2 (Salud/Hábitos):</b> ${datos.p2 || '<i>(Sin definir)</i>'}\n` +
     `🥉 <b>Prioridad 3 (Personal/Otros):</b> ${datos.p3 || '<i>(Sin definir)</i>'}\n` +
@@ -80,7 +130,7 @@ async function abrirCuadroPrioridades(chatId) {
 function obtenerTextoCuadroEvento(ev) {
   return (
     `📋 <b>CUADRO EDITOR DE EVENTO</b>\n` +
-    `<i>Toca los botones de abajo para llenar cada dato y luego dale a Enviar:</i>\n\n` +
+    `<i>Toca los botones de abajo para llenar cada dato y luego dale a Enviar (o mándame un audio directo):</i>\n\n` +
     `📌 <b>Título:</b> ${ev.titulo || '<i>(Toca abajo para escribir)</i>'}\n` +
     `📅 <b>Día:</b> ${ev.dia || 'Hoy'}\n` +
     `⏰ <b>Horario:</b> ${ev.horario || '<i>(Toca abajo para escribir)</i>'}\n` +
@@ -123,7 +173,7 @@ async function abrirCuadroEvento(chatId) {
 }
 
 // ==========================================
-// COMANDOS PRINCIPALES
+// COMANDOS PÚBLICOS PRINCIPALES
 // ==========================================
 bot.onText(/\/plantilla/, (msg) => {
   abrirCuadroEvento(msg.chat.id);
@@ -159,30 +209,43 @@ bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
 
-  // --- BOTÓN PARA CONFIRMAR Y GUARDAR EN GOOGLE CALENDAR EN 1 CLIC ---
+  // --- BOTÓN PARA CONFIRMAR Y GUARDAR 1 O VARIOS EVENTOS EN GOOGLE CALENDAR ---
   if (data === 'CONFIRMAR_EVENTO_IA') {
     await bot.answerCallbackQuery(query.id, { text: "Conectando con Google Calendar..." });
-    const eventoAGuardar = eventosPendientes.get(chatId);
-    if (!eventoAGuardar) {
-      return bot.sendMessage(chatId, "⚠️ Este evento ya fue procesado o expiró.");
+    const pendientes = eventosPendientes.get(chatId);
+    if (!pendientes) {
+      return bot.sendMessage(chatId, "⚠️ Estos eventos ya fueron procesados o expiraron.");
     }
 
-    await bot.sendMessage(chatId, "⏳ <i>Guardando evento en tu Google Calendar...</i>", { parse_mode: 'HTML' });
+    const listaEventos = Array.isArray(pendientes) ? pendientes : [pendientes];
+    await bot.sendMessage(chatId, `⏳ <i>Guardando ${listaEventos.length} evento(s) en tu Google Calendar...</i>`, { parse_mode: 'HTML' });
     const userData = await getUser(chatId);
-    const resultado = await agendarEvento(userData.calendar_email, eventoAGuardar);
 
-    if (resultado.exito) {
+    let exitos = 0;
+    let nombresAgendados = [];
+    let ultimoError = "";
+
+    for (const ev of listaEventos) {
+      const resultado = await agendarEvento(userData.calendar_email, ev);
+      if (resultado.exito) {
+        exitos++;
+        nombresAgendados.push(`• <b>${ev.titulo}</b> (${ev.color || 'Verde menta'})`);
+      } else {
+        ultimoError = resultado.error;
+      }
+    }
+
+    if (exitos > 0) {
       eventosPendientes.delete(chatId);
       await bot.sendMessage(chatId, 
-        `🎉 <b>¡Agendado exitosamente en tu Google Calendar!</b>\n\n` +
-        `📌 <b>Evento:</b> ${eventoAGuardar.titulo}\n` +
-        `🎨 <b>Color:</b> ${eventoAGuardar.color}\n` +
-        `✅ <i>Ya puedes verlo reflejado en tu aplicación de Google Calendar.</i>`, 
+        `🎉 <b>¡${exitos} Evento(s) agendado(s) exitosamente en tu Google Calendar!</b>\n\n` +
+        `${nombresAgendados.join('\n')}\n\n` +
+        `✅ <i>Ya puedes verlos reflejados en tu aplicación de Google Calendar.</i>`, 
         { parse_mode: 'HTML' }
       );
     } else {
       await bot.sendMessage(chatId, 
-        `❌ <b>Error al guardar en Google Calendar:</b> ${resultado.error}\n\n` +
+        `❌ <b>Error al guardar en Google Calendar:</b> ${ultimoError}\n\n` +
         `<i>Verifica que compartiste tu calendario con <code>${BOT_SERVICE_EMAIL}</code> con el permiso "Realizar cambios y consultar todos los detalles".</i>`, 
         { parse_mode: 'HTML' }
       );
@@ -192,8 +255,8 @@ bot.on('callback_query', async (query) => {
 
   if (data === 'CANCELAR_EVENTO_IA') {
     eventosPendientes.delete(chatId);
-    await bot.answerCallbackQuery(query.id, { text: "Evento cancelado" });
-    await bot.sendMessage(chatId, "❌ Agendamiento cancelado. Dime si deseas cambiar la hora o crear otro evento.");
+    await bot.answerCallbackQuery(query.id, { text: "Cancelado" });
+    await bot.sendMessage(chatId, "❌ Agendamiento cancelado. Mándame un audio o texto si deseas cambiar los horarios.");
     return;
   }
 
@@ -261,8 +324,8 @@ bot.on('callback_query', async (query) => {
       "🎉 <b>¡Configuración Táctica Completada!</b>\n\n" +
       "Tus prioridades quedaron guardadas en Firebase.\n\n" +
       "💡 <b>¿Cómo agendar un evento ahora?</b>\n" +
-      "• Toca el botón de abajo (o usa /plantilla) para abrir el <b>Cuadro Editor de Eventos</b>.\n" +
-      "• O simplemente escríbeme directo en el chat lo que quieres agendar.",
+      "• Envíame una <b>nota de voz</b>, un <b>texto libre</b> o una <b>foto</b> de tu horario.\n" +
+      "• O toca el botón de abajo (o /plantilla) si prefieres usar el <b>Cuadro Editor de Eventos</b>.",
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -320,7 +383,6 @@ bot.on('callback_query', async (query) => {
     await bot.answerCallbackQuery(query.id, { text: `Color seleccionado: ${colorElegido}` });
     if (ev) {
       ev.color = colorElegido;
-      // Volvemos a mostrar el cuadro actualizado abajo para que el usuario lo vea al instante sin subir el chat
       const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(ev), {
         parse_mode: 'HTML',
         reply_markup: obtenerTecladoEvento()
@@ -352,7 +414,6 @@ bot.on('callback_query', async (query) => {
 
     const userData = await getUser(chatId);
     if (userData && userData.registrado) {
-      // true = ¡Es instantáneo! No espera 10 segundos porque ya presionó el botón Enviar
       manejarMensaje(bot, { chat: { id: chatId }, text: textoEstructurado }, userData, true);
     } else {
       bot.sendMessage(chatId, "⚠️ Primero completa tu registro con /start");
@@ -370,7 +431,7 @@ bot.on('callback_query', async (query) => {
       bot.sendMessage(chatId,
         `📊 <b>Check-in Nocturno Registrado</b>\n` +
         `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
-        `💬 <b>Opcional:</b> Si deseas, cuéntame brevemente qué imprevisto tuviste hoy o qué quedó pendiente para reprogramarlo mañana. Si no, ¡a descansar! 🌙`,
+        `💬 <b>Opcional:</b> Si deseas, cuéntame brevemente por audio o texto qué imprevisto tuviste hoy o qué quedó pendiente para reprogramarlo mañana. Si no, ¡a descansar! 🌙`,
         { parse_mode: 'HTML' }
       );
     }
@@ -378,16 +439,18 @@ bot.on('callback_query', async (query) => {
 });
 
 // ==========================================
-// ESCUCHAR MENSAJES DE TEXTO
+// ESCUCHAR MENSAJES (TEXTO, NOTAS DE VOZ, AUDIOS Y FOTOS)
 // ==========================================
 bot.on('message', async (msg) => {
   const chatId = msg.chat.id;
   const texto = msg.text;
+  const tieneMultimedia = Boolean(msg.voice || msg.audio || msg.photo);
   
-  if (!texto || texto.startsWith('/')) return;
+  if (texto && texto.startsWith('/')) return;
+  if (!texto && !tieneMultimedia) return;
 
   // 1. ¿El usuario está editando un campo dentro de un Cuadro Interactivo?
-  if (campoEditando.has(chatId)) {
+  if (texto && campoEditando.has(chatId)) {
     const edicion = campoEditando.get(chatId);
     campoEditando.delete(chatId);
 
@@ -396,7 +459,6 @@ bot.on('message', async (msg) => {
       datos[edicion.campo] = texto.trim();
       borradoresPrioridades.set(chatId, datos);
 
-      // Enviamos el cuadro actualizado abajo para que lo vea al instante
       const sent = await bot.sendMessage(chatId, obtenerTextoCuadroPrioridades(datos), {
         parse_mode: 'HTML',
         reply_markup: obtenerTecladoPrioridades()
@@ -410,7 +472,6 @@ bot.on('message', async (msg) => {
       ev[edicion.campo] = texto.trim();
       borradoresEventos.set(chatId, ev);
 
-      // Enviamos el cuadro actualizado abajo para que lo vea al instante
       const sent = await bot.sendMessage(chatId, obtenerTextoCuadroEvento(ev), {
         parse_mode: 'HTML',
         reply_markup: obtenerTecladoEvento()
@@ -422,7 +483,7 @@ bot.on('message', async (msg) => {
 
   const estadoActual = estadoRegistro.get(chatId);
 
-  if (estadoActual === 'ESPERANDO_CORREO') {
+  if (estadoActual === 'ESPERANDO_CORREO' && texto) {
     await saveUser(chatId, { calendar_email: texto.trim() });
     estadoRegistro.set(chatId, 'CONFIRMAR_CALENDAR');
     
@@ -447,7 +508,7 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  if (estadoActual === 'CONFIRMAR_CALENDAR') {
+  if (estadoActual === 'CONFIRMAR_CALENDAR' && texto) {
     estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     bot.sendMessage(chatId,
       "🔑 <b>PASO 3 de 4: Conecta tu IA Gratuita (Gemini)</b>\n\n" +
@@ -458,19 +519,19 @@ bot.on('message', async (msg) => {
     return;
   }
 
-  if (estadoActual === 'ESPERANDO_API_KEY') {
+  if (estadoActual === 'ESPERANDO_API_KEY' && texto) {
     if (texto.trim().length < 15) {
       return bot.sendMessage(chatId, "⚠️ Eso no parece una API Key válida de Google AI Studio. Por favor pega tu llave larga aquí:");
     }
     await saveUser(chatId, { gemini_api_key: texto.trim() });
     estadoRegistro.set(chatId, 'ESPERANDO_DESAFIOS');
     
-    await bot.sendMessage(chatId, "✅ <b>¡API Key guardada con éxito!</b>\n\n<b>PASO 4 de 4:</b> Ahora arma tus prioridades en el cuadro interactivo de abajo:", { parse_mode: 'HTML' });
+    await bot.sendMessage(chatId, "✅ <b>¡API Key guardada con éxito!</b>\n\n<b>PASO 4 de 4:</b> Ahora arma tus prioridades en el cuadro interactivo de abajo (o envíalas en un solo texto):", { parse_mode: 'HTML' });
     await abrirCuadroPrioridades(chatId);
     return;
   }
 
-  if (estadoActual === 'ESPERANDO_DESAFIOS') {
+  if (estadoActual === 'ESPERANDO_DESAFIOS' && texto) {
     const usuarioPrevio = await getUser(chatId);
     await saveUser(chatId, { 
       prioridades_texto: texto, 
@@ -483,7 +544,7 @@ bot.on('message', async (msg) => {
     
     bot.sendMessage(chatId, 
       "🎉 <b>¡Configuración Táctica Completada!</b>\n\n" +
-      "Ya puedes escribirme lo que quieres agendar o tocar el botón de abajo para abrir el <b>Cuadro Editor de Eventos</b>:",
+      "Ya puedes enviarme <b>notas de voz</b>, <b>textos</b> o <b>fotos</b> de lo que quieres agendar, o tocar el botón de abajo para abrir el <b>Cuadro Editor de Eventos</b>:",
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -537,7 +598,7 @@ cron.schedule('30 7 * * *', async () => {
         "☀️ <b>¡Buenos días! Es hora de ganar el día con KAIROS AI</b> ⚡\n\n" +
         "🎯 <b>Recuerda tu Matriz de Prioridades:</b>\n" +
         `${u.prioridades_texto}\n\n` +
-        "📅 <b>¿Deseas agendar o hacer alguna edición en tu calendario de hoy?</b> Escríbeme o usa /plantilla.",
+        "📅 <b>¿Deseas agendar o hacer alguna edición en tu calendario de hoy?</b> Envíame un audio, texto o usa /plantilla.",
         { parse_mode: 'HTML' }
       );
     }
