@@ -123,24 +123,74 @@ async function limpiarUsuariosInactivos() {
   }
 }
 
+// Estructura base de métricas honestas (avances y retrocesos)
+function obtenerMetricasBase(actual = {}) {
+  return {
+    cumplidos: actual.cumplidos || 0,
+    parciales: actual.parciales || 0,
+    fallidos: actual.fallidos || 0,
+    total_checkins: actual.total_checkins || 0,
+    bloques_estudio: actual.bloques_estudio || 0,
+    minutos_ejercicio: actual.minutos_ejercicio || 0,
+    dias_habitos_ok: actual.dias_habitos_ok || 0,
+    retrocesos: actual.retrocesos || 0,
+    peso_actual: actual.peso_actual || null,
+    ultima_actualizacion: new Date().toISOString()
+  };
+}
+
 // Actualizar el contador de rendimiento en Firebase (Check-in nocturno)
 async function registrarLogro(userId, estadoCumplimiento) {
   try {
     const userData = await getUser(userId);
     if (!userData) return null;
 
-    const metricas = userData.metricas_rendimiento || { cumplidos: 0, parciales: 0, fallidos: 0, total_checkins: 0 };
+    const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
 
     if (estadoCumplimiento === 'CUMPLIDO') metricas.cumplidos += 1;
     if (estadoCumplimiento === 'PARCIAL') metricas.parciales += 1;
-    if (estadoCumplimiento === 'FALLIDO') metricas.fallidos += 1;
+    if (estadoCumplimiento === 'FALLIDO') {
+      metricas.fallidos += 1;
+      metricas.retrocesos += 1;
+    }
     metricas.total_checkins += 1;
-    metricas.ultima_actualizacion = new Date().toISOString();
 
     await saveUser(userId, { metricas_rendimiento: metricas });
     return metricas;
   } catch (error) {
     console.error("Error registrando logro:", error);
+    return null;
+  }
+}
+
+// Registrar avances específicos (estudio, minutos de ejercicio, hábitos, peso) o retrocesos reportados a la IA
+async function registrarProgresoDetallado(userId, datos = {}) {
+  try {
+    const userData = await getUser(userId);
+    if (!userData) return null;
+
+    const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
+
+    if (Number(datos.bloques_estudio) > 0) {
+      metricas.bloques_estudio += Number(datos.bloques_estudio);
+    }
+    if (Number(datos.minutos_ejercicio) > 0) {
+      metricas.minutos_ejercicio += Number(datos.minutos_ejercicio);
+    }
+    if (Number(datos.habitos_ok) > 0 || datos.habitos_ok === true) {
+      metricas.dias_habitos_ok += 1;
+    }
+    if (Number(datos.retrocesos) > 0) {
+      metricas.retrocesos += Number(datos.retrocesos);
+    }
+    if (datos.peso && Number(datos.peso) > 30) {
+      metricas.peso_actual = Number(datos.peso);
+    }
+
+    await saveUser(userId, { metricas_rendimiento: metricas });
+    return metricas;
+  } catch (error) {
+    console.error("Error registrando progreso detallado:", error);
     return null;
   }
 }
@@ -152,5 +202,6 @@ module.exports = {
   actualizarMemoria, 
   getAllUsers, 
   registrarLogro, 
+  registrarProgresoDetallado,
   limpiarUsuariosInactivos 
 };
