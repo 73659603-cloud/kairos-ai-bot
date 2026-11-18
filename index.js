@@ -16,6 +16,7 @@ console.log("🤖 KAIROS AI Iniciando...");
 
 bot.setMyCommands([
   { command: 'mi_dia', description: '☀️ Ver mi agenda de hoy en Calendar' },
+  { command: 'progreso', description: '📊 Ver mi balance real de victorias y avances' },
   { command: 'pausa', description: '⏸️ Pausar para explicar mi día o enviar varios archivos' },
   { command: 'procesar', description: '🚀 Procesar todo lo enviado en pausa' },
   { command: 'guia', description: '📘 Guía rápida de todo lo que puedes pedirme' },
@@ -35,32 +36,32 @@ const campoEditando = new Map();
 bot.onText(/\/heldyn/, async (msg) => {
   const chatId = msg.chat.id;
   const perfilMaestroBenjamin = 
-    `🥇 Prioridad 1 (Misión Beca - Universidad - No Negociable Diario): Mantener notas sobresalientes en Ing. de Sistemas y prepararme con anticipación para las evaluaciones continuas cada 4 semanas (bloques de 45-60 min).\n` +
-    `🥈 Prioridad 2 (Físico, Aseo y Confianza - No Negociable Diario): Bajar de 88kg con déficit sostenible (cero calorías líquidas, caminar/entrenar 30-45 min diarios), mantener corte de pelo limpio, aseo impecable y postura segura para elevar mi confianza personal y social.\n` +
-    `🥉 Prioridad 3 (Emprendimiento FLUXIA - 3 bloques por semana): Avanzar mi agencia de automatización con IA (fluxiaperu.com) y prospección B2B sin descuidar la beca.\n` +
-    `🏅 Prioridad 4 (Heldyn Audio - Bloques de fin de semana): Crear contenido para mi canal de YouTube (1.44K+ suscriptores, videos de 50K-76K vistas) y mejorar mi web comparadora de IEMs.\n` +
-    `🎬 Prioridad 5 (Inglés por Inmersión - 0 min extra de agenda): Consumir series, videos y entretenimiento en inglés con subtítulos en inglés.\n` +
+    `🥇 Prioridad 1 (Misión Beca - Universidad - No Negociable Diario): Mantener notas sobresalientes en Ing. de Sistemas y prepararme con anticipación para las evaluaciones continuas cada 4 semanas (bloques de 45-60 min).\n\n` +
+    `🥈 Prioridad 2 (Físico, Aseo y Confianza - No Negociable Diario): Bajar de 88kg con déficit sostenible (meta: ~1,950 kcal/día, alta proteína, cero calorías líquidas, 3L de agua, entrenar/caminar 30-45 min diarios), mantener corte de pelo limpio, aseo impecable y postura segura para elevar mi confianza personal y social.\n\n` +
+    `🥉 Prioridad 3 (Emprendimiento FLUXIA - 3 bloques por semana): Avanzar mi agencia de automatización con IA (fluxiaperu.com) y prospección B2B sin descuidar la beca.\n\n` +
+    `🏅 Prioridad 4 (Heldyn Audio - Bloques de fin de semana): Crear contenido para mi canal de YouTube (1.44K+ suscriptores, videos de 50K-76K vistas) y mejorar mi web comparadora de IEMs.\n\n` +
+    `🎬 Prioridad 5 (Inglés por Inmersión - 0 min extra de agenda): Consumir series, videos y entretenimiento en inglés con subtítulos en inglés.\n\n` +
     `💼 Prioridad 6 (Portafolio Profesional y LinkedIn - Domingos): Documentar y publicar 1 avance semanal de lo que ya construyo (Fluxia, Heldyn Audio, bots con IA).\n\n` +
-    `⚠️ REGLA ESPECIAL DEL ENTRENADOR PERSONAL PARA ESTE USUARIO: Si este usuario pone excusas, procrastina, dice que "no ve cambios en el espejo" o minimiza sus logros diciendo que "solo usó IA", confróntalo directo. Recuérdale que ya construyó Heldyn Audio y Fluxia en 1er ciclo, que su Porqué Principal es ganar la BECA (#1) y transformar su FÍSICO y CONFIANZA (#2), y exígele cumplir solo su Piso Mínimo de hoy sin caer en la trampa del "Todo o Nada".`;
+    `⚠️ REGLA ESPECIAL DEL ENTRENADOR PERSONAL PARA ESTE USUARIO: 1) Lleva en la etiqueta [MEMORIA: ...] su CONTADOR DIARIO DE DÉFICIT (~1,950 kcal y 3L de agua) cada vez que consulte o mencione comidas, calculando calorías aproximadas, proteína, cuánto lleva en el día y a qué hora exacta debe hacer su siguiente comida según su Google Calendar de hoy. 2) Registra con honestidad en [PROGRESO_JSON:{...}] tanto sus bloques de estudio, minutos de ejercicio y días de déficit cumplido como sus RETROCESOS cuando falle. 3) Si se desanima, dice que "no ve cambios en el espejo" o minimiza sus logros diciendo que "solo usó IA", confróntalo con sus métricas reales de Firebase, recuérdale que construyó Heldyn Audio y Fluxia en 1er ciclo, que su Porqué es la BECA (#1) y su FÍSICO/CONFIANZA (#2), y que un retroceso no borra su progreso acumulado.`;
 
   await saveUser(chatId, {
     prioridades_texto: perfilMaestroBenjamin,
     registrado: true,
-    resumen_memoria: "Modo Personal Maestro activo: Foco #1 Beca U, #2 Físico/Confianza (88kg), #3 Fluxia, #4 Heldyn Audio, #5 Inglés pasivo, #6 LinkedIn."
+    resumen_memoria: "Peso inicial: 88kg | Meta diaria: ~1950 kcal (alta proteína, 0 calorías líquidas) y 3L agua | Consumo registrado hoy: 0 kcal | Foco #1: Beca U | Foco #2: Físico y Confianza."
   });
   estadoRegistro.delete(chatId);
   campoEditando.delete(chatId);
 
-  bot.sendMessage(chatId, "🔒 <b>Modo Personal Maestro Activado.</b>\nTu jerarquía de 6 niveles y tus parámetros de enfoque ya están activos.", { parse_mode: 'HTML' });
+  bot.sendMessage(chatId, "🔒 <b>Modo Personal Maestro Activado.</b>\nTus 6 niveles, tu contador diario de déficit (~1,950 kcal / 3L agua) y tu sistema de métricas honestas (avances vs. retrocesos) ya están activos.", { parse_mode: 'HTML' });
 });
 
 bot.onText(/\/demo/, async (msg) => {
   const chatId = msg.chat.id;
   const perfilDemoClase = 
-    `🥇 Prioridad 1 (Urgente/Estudios): Aprobar las evaluaciones continuas cada 4 semanas (Cálculo, Programación e Introducción a Ing. de Sistemas).\n` +
-    `🥈 Prioridad 2 (Salud/Hábitos): Dormir 7 horas diarias y hacer 40 minutos de deporte 4 veces por semana.\n` +
-    `🥉 Prioridad 3 (Personal/Otros): Avanzar proyectos de programación y practicar inglés.\n` +
-    `⏰ Horario ocupado: Clases de universidad por la mañana.\n` +
+    `🥇 Prioridad 1 (Urgente/Estudios): Aprobar las evaluaciones continuas cada 4 semanas (Cálculo, Programación e Introducción a Ing. de Sistemas).\n\n` +
+    `🥈 Prioridad 2 (Salud/Hábitos): Dormir 7 horas diarias y hacer 40 minutos de deporte 4 veces por semana.\n\n` +
+    `🥉 Prioridad 3 (Personal/Otros): Avanzar proyectos de programación y practicar inglés.\n\n` +
+    `⏰ Horario ocupado: Clases de universidad por la mañana.\n\n` +
     `⏳ Problema de tiempo: Procrastinación con el celular después de almorzar.`;
 
   await saveUser(chatId, {
@@ -73,6 +74,55 @@ bot.onText(/\/demo/, async (msg) => {
   campoEditando.delete(chatId);
 
   bot.sendMessage(chatId, "🎓 <b>Modo Exposición Activado.</b>\nPerfil académico estándar cargado en limpio.", { parse_mode: 'HTML' });
+});
+
+// ==========================================
+// COMANDO /progreso (CERO GASTO DE IA - TABLERO HONESTO DE VICTORIAS VS RETROCESOS)
+// ==========================================
+async function enviarTableroProgreso(chatId) {
+  const userData = await getUser(chatId);
+  if (!userData || !userData.registrado) {
+    return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
+  }
+
+  const m = userData.metricas_rendimiento || {};
+  const cumplidos = m.cumplidos || 0;
+  const parciales = m.parciales || 0;
+  const fallidos = m.fallidos || 0;
+  const bloquesEstudio = m.bloques_estudio || 0;
+  const minEjercicio = m.minutos_ejercicio || 0;
+  const diasHabitos = m.dias_habitos_ok || 0;
+  const retrocesos = m.retrocesos || 0;
+
+  // Calculamos el % de Consistencia Real ponderando todas las acciones positivas frente a los retrocesos
+  const puntosPositivos = (cumplidos * 2) + parciales + bloquesEstudio + diasHabitos + (minEjercicio > 0 ? Math.ceil(minEjercicio / 30) : 0);
+  const totalEventos = puntosPositivos + retrocesos;
+  const porcentaje = totalEventos > 0 ? Math.round((puntosPositivos / totalEventos) * 100) : 100;
+
+  const bloquesLlenos = Math.max(0, Math.min(10, Math.round(porcentaje / 10)));
+  const barraVisual = "█".repeat(bloquesLlenos) + "░".repeat(10 - bloquesLlenos);
+
+  const lineaPeso = m.peso_actual ? `\n⚖️ <b>Último peso registrado:</b> ${m.peso_actual} kg` : "";
+
+  const textoProgreso = 
+    `📊 <b>TABLERO DE EVIDENCIA Y CONSISTENCIA REAL</b>\n` +
+    `─────────────────\n\n` +
+    `📈 <b>Consistencia Neta:</b> <code>[${barraVisual}] ${porcentaje}%</code>\n` +
+    `<i>(Calculado con honestidad entre tus avances acumulados y tus retrocesos)</i>\n\n` +
+    `✅ <b>Jornadas al 100%:</b> ${cumplidos} | ⚠️ <b>Parciales:</b> ${parciales} | ❌ <b>Fallidas:</b> ${fallidos}\n\n` +
+    `📚 <b>Bloques de Estudio / Proyectos cumplidos:</b> ${bloquesEstudio}\n\n` +
+    `🏋️ <b>Tiempo de Ejercicio acumulado:</b> ${minEjercicio} min\n\n` +
+    `💧 <b>Días cumpliendo Alimentación / Agua:</b> ${diasHabitos}\n\n` +
+    `🔻 <b>Retrocesos / Tropiezos registrados:</b> ${retrocesos}${lineaPeso}\n\n` +
+    `─────────────────\n` +
+    `📝 <b>Bitácora Activa del Día:</b>\n` +
+    `${userData.resumen_memoria || 'Sin registros activos hoy.'}`;
+
+  bot.sendMessage(chatId, textoProgreso, { parse_mode: 'HTML' });
+}
+
+bot.onText(/\/progreso/, (msg) => {
+  enviarTableroProgreso(msg.chat.id);
 });
 
 // ==========================================
@@ -94,7 +144,9 @@ function enviarGuiaUso(chatId) {
     `  🎨 <b>Color oficial:</b> <i>Tomate (Rojo), Mandarina (Naranja), Plátano (Amarillo), Albahaca (Verde oscuro), Salvia (Verde menta), Pavo real (Celeste), Arándano (Azul), Lavanda (Lila), Uva (Morado), Flamenco (Rosa) o Grafito (Gris)</i>\n` +
     `  📝 <b>Descripción</b> o notas internas del evento\n\n` +
     `<b>3. Editar o Eliminar Eventos</b>\n` +
-    `Pídeme modificar cualquier evento existente (cambiar hora, color, título, aviso o descripción) o eliminar bloques cancelados.`;
+    `Pídeme modificar cualquier evento existente (cambiar hora, color, título, aviso o descripción) o eliminar bloques cancelados.\n\n` +
+    `<b>4. Registro de Progreso y Retrocesos (/progreso)</b>\n` +
+    `Cuéntame cuando completes bloques de estudio, minutos de ejercicio, hábitos de agua/alimentación o si tuviste un retroceso para mantener tu estadística 100% real.`;
 
   bot.sendMessage(chatId, textoGuia, { parse_mode: 'HTML' });
 }
@@ -173,7 +225,8 @@ bot.onText(/\/prioridades/, async (msg) => {
   if (!userData || !userData.registrado) {
     return bot.sendMessage(chatId, "⚠️ Primero debes configurarte con /start");
   }
-  await bot.sendMessage(chatId, `🎯 <b>Prioridades actuales:</b>\n\n${userData.prioridades_texto}`, { parse_mode: 'HTML' });
+  const prioridadesLimpias = (userData.prioridades_texto || '').split('⚠️ REGLA ESPECIAL')[0].trim();
+  await bot.sendMessage(chatId, `🎯 <b>Prioridades actuales:</b>\n\n${prioridadesLimpias}`, { parse_mode: 'HTML' });
   abrirCuadroPrioridades(chatId);
 });
 
@@ -308,10 +361,10 @@ bot.on('callback_query', async (query) => {
     await bot.answerCallbackQuery(query.id, { text: "Guardando..." });
     const datos = borradoresPrioridades.get(chatId) || {};
     const textoFinal = 
-      `🥇 Prioridad 1: ${datos.p1 || 'No definida'}\n` +
-      `🥈 Prioridad 2: ${datos.p2 || 'No definida'}\n` +
-      `🥉 Prioridad 3: ${datos.p3 || 'No definida'}\n` +
-      `⏰ Horario ocupado: ${datos.horario || 'No definido'}\n` +
+      `🥇 Prioridad 1: ${datos.p1 || 'No definida'}\n\n` +
+      `🥈 Prioridad 2: ${datos.p2 || 'No definida'}\n\n` +
+      `🥉 Prioridad 3: ${datos.p3 || 'No definida'}\n\n` +
+      `⏰ Horario ocupado: ${datos.horario || 'No definido'}\n\n` +
       `⏳ Obstáculo a vencer: ${datos.problema || 'No definido'}`;
 
     const usuarioPrevio = await getUser(chatId);
@@ -330,6 +383,7 @@ bot.on('callback_query', async (query) => {
       "✅ <b>Configuración completada.</b>\n\n" +
       "• Envíame un <b>audio</b>, <b>texto</b> o <b>imagen</b> para organizar tu día o gestionar tus eventos.\n" +
       "• Usa /pausa cuando quieras explicarme tu día en varios mensajes antes de procesar.\n" +
+      "• Usa /progreso para ver tu tablero de consistencia y avances.\n" +
       "• Usa /guia para ver todas las funciones disponibles.",
       {
         parse_mode: 'HTML',
@@ -367,7 +421,7 @@ bot.on('callback_query', async (query) => {
           chatId,
           `📊 <b>Revisión Nocturna Registrada</b>\n` +
           `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
-          `Jornada completada con éxito. Descansa para mañana.`,
+          `Jornada completada con éxito. Usa /progreso cuando desees consultar tu balance general.`,
           { parse_mode: 'HTML' }
         );
       }
@@ -376,7 +430,7 @@ bot.on('callback_query', async (query) => {
         `📊 <b>Revisión Nocturna Registrada</b>\n` +
         `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
         `⏸️ <b>Pausa activada. Te escucho.</b>\n` +
-        `Envíame por audio o texto qué bloques sí cumpliste, cuáles quedaron pendientes y el motivo. Cuando termines, presiona <b>Procesar</b> para reorganizar tu agenda de mañana.`;
+        `Envíame por audio o texto qué bloques sí cumpliste, cuánto tiempo entrenaste o qué retroceso tuviste hoy. Cuando termines, presiona <b>Procesar</b> para actualizar tus métricas y reorganizar mañana.`;
 
       activarModoPausa(bot, chatId, mensajePausaQuizz);
     }
@@ -510,12 +564,18 @@ async function enviarResumenMatutino(chatId) {
       ? await leerCalendarioDia(userData.calendar_email, false)
       : "Sin calendario conectado.";
 
+    // Ocultamos la instrucción técnica interna del entrenador para que la lectura matutina sea limpia y espaciada
+    const prioridadesVisibles = (userData.prioridades_texto || '').split('⚠️ REGLA ESPECIAL')[0].trim();
+
     const mensajeManana = 
-      `☀️ <b>REPORTE TÁCTICO DEL DÍA (6:30 AM)</b>\n\n` +
-      `📅 <b>Agenda de HOY en tu Google Calendar:</b>\n` +
+      `☀️ <b>REPORTE TÁCTICO DEL DÍA (6:30 AM)</b>\n` +
+      `─────────────────\n\n` +
+      `📅 <b>Agenda de HOY en tu Google Calendar:</b>\n\n` +
       `${agendaHoy}\n\n` +
-      `🎯 <b>Matriz de Enfoque:</b>\n` +
-      `${userData.prioridades_texto}\n\n` +
+      `─────────────────\n` +
+      `🎯 <b>Matriz de Enfoque:</b>\n\n` +
+      `${prioridadesVisibles}\n\n` +
+      `─────────────────\n` +
       `🎙️ <b>¿Cómo viene tu día hoy?</b> Cuéntame por audio o texto (o usa /pausa) para recomendarte cómo dividir tus actividades y ajustar tu calendario.`;
 
     await bot.sendMessage(chatId, mensajeManana, { parse_mode: 'HTML' });
@@ -540,9 +600,11 @@ async function enviarQuizzNocturno(chatId) {
 
     await bot.sendMessage(
       chatId,
-      `🌙 <b>REVISIÓN NOCTURNA DE JORNADA</b>\n\n` +
-      `📅 <b>Bloques programados para hoy:</b>\n` +
+      `🌙 <b>REVISIÓN NOCTURNA DE JORNADA</b>\n` +
+      `─────────────────\n\n` +
+      `📅 <b>Bloques programados para hoy:</b>\n\n` +
       `${agendaHoy}\n\n` +
+      `─────────────────\n` +
       `🎯 <b>Selecciona el balance de tu día:</b>`,
       {
         parse_mode: 'HTML',
