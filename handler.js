@@ -1,5 +1,5 @@
 const { procesarConIA } = require("./gemini");
-const { actualizarMemoria } = require("./firebase");
+const { actualizarMemoria, registrarProgresoDetallado } = require("./firebase");
 const { agendarEvento } = require("./calendar");
 
 const bufferMensajes = new Map();
@@ -180,13 +180,25 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
 
   // 1. Extraer nota de [MEMORIA: ...] si existe
   let nuevoResumen = null;
-  const matchMemoria = respuesta.match(/\[MEMORIA:(.*?)\]/i);
+  const matchMemoria = respuesta.match(/\[MEMORIA:([\s\S]*?)\]/i);
   if (matchMemoria) {
     nuevoResumen = matchMemoria[1].trim();
     respuesta = respuesta.replace(matchMemoria[0], "").trim();
   }
 
-  // 2. Extraer JSON de Calendar sin dejar caracteres sueltos
+  // 2. Extraer métricas honestas [PROGRESO_JSON:{...}] si existe y guardarlas en Firebase
+  const matchProgreso = respuesta.match(/\[PROGRESO_JSON:(\{[\s\S]*?\})\]/i);
+  if (matchProgreso) {
+    try {
+      const datosProg = JSON.parse(matchProgreso[1]);
+      await registrarProgresoDetallado(chatId, datosProg);
+    } catch (e) {
+      console.error("Error parseando PROGRESO_JSON:", e.message);
+    }
+    respuesta = respuesta.replace(matchProgreso[0], "").trim();
+  }
+
+  // 3. Extraer JSON de Calendar sin dejar caracteres sueltos
   const { textoLimpio, datosCal } = extraerBloqueCalendarJSON(respuesta);
   const respuestaLimpia = textoLimpio.replace(/\*\*/g, '*');
   
@@ -223,7 +235,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     };
   }
 
-  // 3. División inteligente en 2 Bloques (2 burbujas separadas en Telegram)
+  // 4. División inteligente en 2 Bloques (2 burbujas separadas en Telegram)
   if (respuestaLimpia.includes("[SEPARADOR_BLOQUE]")) {
     const partes = respuestaLimpia.split("[SEPARADOR_BLOQUE]");
     const bloque1 = partes[0].trim();
@@ -236,7 +248,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
       await enviarMensajeSeguro(bot, chatId, bloque2, opcionesPropuesta);
     }
   } else {
-    // Si es charla normal (Escenario C) o respuesta de 1 solo bloque
     await enviarMensajeSeguro(bot, chatId, respuestaLimpia, opcionesPropuesta);
   }
 
