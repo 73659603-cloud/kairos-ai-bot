@@ -59,7 +59,7 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
   const prioridades = userData.prioridades_texto || "No especificadas";
   const resumenMemoria = userData.resumen_memoria || "Sin resumen previo.";
   const historial = userData.historial_activo || [];
-  const metricas = userData.metricas_rendimiento || { cumplidos: 0, parciales: 0, fallidos: 0, total_checkins: 0 };
+  const m = userData.metricas_rendimiento || {};
 
   // Leemos en tiempo real los eventos de HOY con sus IDs internos para permitir edición y eliminación
   const eventosHoyCalendar = userData.calendar_email 
@@ -88,10 +88,15 @@ ${eventosHoyCalendar}
 === PERFIL Y PRIORIDADES DEL ESTUDIANTE (FIREBASE) ===
 ${prioridades}
 
-=== REGISTRO DE PROGRESO Y VICTORIAS EN FIREBASE (EVIDENCIA REAL) ===
-Días cumplidos al 100%: ${metricas.cumplidos} | Días parciales: ${metricas.parciales} | Días pendientes: ${metricas.fallidos} | Check-ins totales: ${metricas.total_checkins}
+=== MÉTRICAS REALES ACUMULADAS EN FIREBASE (VICTORIAS VS. RETROCESOS) ===
+• Jornadas al 100%: ${m.cumplidos || 0} | Parciales: ${m.parciales || 0} | Fallidas: ${m.fallidos || 0}
+• Bloques de estudio/proyectos completados: ${m.bloques_estudio || 0}
+• Tiempo total de ejercicio acumulado: ${m.minutos_ejercicio || 0} minutos
+• Días cumpliendo hábitos (alimentación/hidratación): ${m.dias_habitos_ok || 0}
+• Retrocesos o tropiezos registrados: ${m.retrocesos || 0}
+${m.peso_actual ? `• Último peso registrado: ${m.peso_actual} kg` : ''}
 
-=== RESUMEN DE MEMORIA IMPORTANTE (LARGO PLAZO) ===
+=== BITÁCORA DEL DÍA Y MEMORIA ACTIVA (FIREBASE) ===
 ${resumenMemoria}
 
 === HISTORIAL RECIENTE DE LA CONVERSACIÓN (NO OLVIDAR) ===
@@ -108,7 +113,13 @@ ${mensajeActual}
   for (const nombreModelo of MODELOS_CASCADA) {
     try {
       console.log(`🔄 Intentando con modelo: ${nombreModelo}...`);
-      const model = genAI.getGenerativeModel({ model: nombreModelo });
+      const model = genAI.getGenerativeModel({ 
+        model: nombreModelo,
+        generationConfig: {
+          maxOutputTokens: 4096,
+          temperature: 0.7
+        }
+      });
       const result = await model.generateContent(contenidoEnviar);
       const response = await result.response;
       const textoRespuesta = response.text();
