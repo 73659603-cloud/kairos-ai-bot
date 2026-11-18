@@ -186,7 +186,7 @@ async function agendarEvento(correoUsuario, datosEvento) {
   }
 }
 
-// Lee los eventos de HOY (de 00:00 a 23:59 hora de Perú). Si incluirIds = true, añade el ID interno para que la IA pueda editar/borrar.
+// Lee los eventos de HOY (de 00:00 a 23:59 hora de Perú) con formato visual espaciado para lectura fácil
 async function leerCalendarioDia(correoUsuario, incluirIds = false) {
   try {
     const calendar = obtenerClienteCalendar();
@@ -217,6 +217,20 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false) {
       return "Hoy no tienes ningún bloque agendado en tu Google Calendar.";
     }
 
+    // Formato compacto con ID cuando lo lee la IA internamente
+    if (incluirIds) {
+      return eventos.map((e, idx) => {
+        const inicio = e.start.dateTime 
+          ? new Date(e.start.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
+          : "Todo el día";
+        const fin = e.end.dateTime 
+          ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
+          : "";
+        return `${idx + 1}. [ID:${e.id}] ${e.summary} (${inicio}${fin ? ' - ' + fin : ''}) | Desc: ${e.description || 'Sin descripción'}`;
+      }).join("\n");
+    }
+
+    // Formato visual espaciado (doble salto de línea) cuando se muestra al usuario en Telegram
     return eventos.map((e, idx) => {
       const inicio = e.start.dateTime 
         ? new Date(e.start.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
@@ -224,11 +238,9 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false) {
       const fin = e.end.dateTime 
         ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
         : "";
-      if (incluirIds) {
-        return `${idx + 1}. [ID:${e.id}] ${e.summary} (${inicio}${fin ? ' - ' + fin : ''}) | Desc: ${e.description || 'Sin descripción'}`;
-      }
-      return `${idx + 1}. 📌 <b>${e.summary}</b> (${inicio}${fin ? ' - ' + fin : ''})`;
-    }).join("\n");
+      const horarioTexto = fin ? `${inicio} – ${fin}` : inicio;
+      return `${idx + 1}. 📌 <b>${e.summary}</b>\n   ⏰ ${horarioTexto}`;
+    }).join("\n\n");
   } catch (error) {
     console.error("Error leyendo Calendar:", error.message);
     return "No se pudo leer tu Google Calendar (verifica que compartiste permiso de editor).";
