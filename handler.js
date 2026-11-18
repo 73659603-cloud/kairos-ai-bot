@@ -120,6 +120,18 @@ function extraerBloqueCalendarJSON(textoRespuesta) {
   }
 }
 
+// Envío seguro con soporte de negritas de Telegram
+async function enviarMensajeSeguro(bot, chatId, texto, opcionesExtras = {}) {
+  if (!texto || !texto.trim()) return;
+  const opciones = { parse_mode: 'Markdown', ...opcionesExtras };
+  try {
+    await bot.sendMessage(chatId, texto.trim(), opciones);
+  } catch (err) {
+    delete opciones.parse_mode;
+    await bot.sendMessage(chatId, texto.replace(/\*/g, '').trim(), opciones);
+  }
+}
+
 async function ejecutarAnalisisBuffer(bot, chatId, userData) {
   if (temporizadores.has(chatId)) {
     clearTimeout(temporizadores.get(chatId));
@@ -146,6 +158,25 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
   try {
     await bot.deleteMessage(chatId, msgAnalizando.message_id);
   } catch (e) {}
+
+  // Si los 4 modelos de IA fallaron por saturación, NO perdemos el mensaje del usuario y recomendamos volver en 5 min
+  if (respuesta.startsWith("⚠️ *Diagnóstico del sistema IA:*")) {
+    bufferMensajes.set(chatId, itemsJuntos);
+    return bot.sendMessage(
+      chatId,
+      "⏳ <b>Servicio de análisis temporalmente saturado.</b>\n\n" +
+      "En este momento los servidores presentan alta demanda. Tu información (audios, imágenes o textos) ha quedado guardada en memoria para que no tengas que enviarla de nuevo.\n\n" +
+      "💡 <b>Recomendación:</b> Vuelve en unos <b>5 minutos</b> y presiona el botón de abajo para procesarla.",
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🔄 Reintentar ahora", callback_data: "REINTENTAR_ANALISIS_IA" }]
+          ]
+        }
+      }
+    );
+  }
 
   // 1. Extraer nota de [MEMORIA: ...] si existe
   let nuevoResumen = null;
@@ -175,26 +206,38 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     }
   }
 
-  let opcionesEnvio = { parse_mode: 'Markdown' };
+  // Configuramos los 3 botones cuando hay propuesta de eventos (Confirmar, Corregir horarios y Cancelar)
+  let opcionesPropuesta = {};
   if (listaEventos.length > 0 && accionCal === 'PROPONER') {
     eventosPendientes.set(chatId, listaEventos);
-    const textoBoton = listaEventos.length > 1 
+    const textoBotonConfirmar = listaEventos.length > 1 
       ? `✅ Confirmar cambios (${listaEventos.length} bloques)`
       : `✅ Confirmar en Google Calendar`;
 
-    opcionesEnvio.reply_markup = {
+    opcionesPropuesta.reply_markup = {
       inline_keyboard: [
-        [{ text: textoBoton, callback_data: "CONFIRMAR_EVENTO_IA" }],
+        [{ text: textoBotonConfirmar, callback_data: "CONFIRMAR_EVENTO_IA" }],
+        [{ text: "✏️ Corregir / Ajustar horarios", callback_data: "AJUSTAR_EVENTO_IA" }],
         [{ text: "❌ Cancelar", callback_data: "CANCELAR_EVENTO_IA" }]
       ]
     };
   }
 
-  try {
-    await bot.sendMessage(chatId, respuestaLimpia, opcionesEnvio);
-  } catch (err) {
-    delete opcionesEnvio.parse_mode;
-    await bot.sendMessage(chatId, respuestaLimpia.replace(/\*/g, ''), opcionesEnvio);
+  // 3. División inteligente en 2 Bloques (2 burbujas separadas en Telegram)
+  if (respuestaLimpia.includes("[SEPARADOR_BLOQUE]")) {
+    const partes = respuestaLimpia.split("[SEPARADOR_BLOQUE]");
+    const bloque1 = partes[0].trim();
+    const bloque2 = partes.slice(1).join("\n\n").trim();
+
+    if (bloque1) {
+      await enviarMensajeSeguro(bot, chatId, bloque1);
+    }
+    if (bloque2) {
+      await enviarMensajeSeguro(bot, chatId, bloque2, opcionesPropuesta);
+    }
+  } else {
+    // Si es charla normal (Escenario C) o respuesta de 1 solo bloque
+    await enviarMensajeSeguro(bot, chatId, respuestaLimpia, opcionesPropuesta);
   }
 
   // Si el usuario confirmó por voz o texto ("Sí") y la IA mandó accion: GUARDAR
@@ -211,7 +254,12 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     }
   }
 
-  await actualizarMemoria(chatId, textosParaMemoria, respuestaLimpia, nuevoResumen);
+  await actualizarMemoria(
+    chatId,
+    textosParaMemoria,
+    respuestaLimpia.replace(/\[SEPARADOR_BLOQUE\]/g, "\n\n"),
+    nuevoResumen
+  );
 }
 
 // Activar Modo Pausa con tono serio y ejecutivo

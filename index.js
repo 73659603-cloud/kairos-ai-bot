@@ -197,7 +197,7 @@ bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
 
-  if (data === 'PROCESAR_COLA_MANUAL') {
+  if (data === 'PROCESAR_COLA_MANUAL' || data === 'REINTENTAR_ANALISIS_IA') {
     await bot.answerCallbackQuery(query.id, { text: "Procesando..." });
     const userData = await getUser(chatId);
     if (!userData || !userData.registrado) {
@@ -210,6 +210,16 @@ bot.on('callback_query', async (query) => {
   if (data === 'ABRIR_GUIA') {
     await bot.answerCallbackQuery(query.id);
     enviarGuiaUso(chatId);
+    return;
+  }
+
+  if (data === 'AJUSTAR_EVENTO_IA') {
+    await bot.answerCallbackQuery(query.id);
+    await bot.sendMessage(
+      chatId,
+      "✍️ <b>Ajustar propuesta:</b>\nIndícame brevemente por texto o audio qué horario o detalle deseas corregir de estos bloques.",
+      { parse_mode: 'HTML' }
+    );
     return;
   }
 
@@ -352,7 +362,6 @@ bot.on('callback_query', async (query) => {
         "Revisión nocturna registrada."
       );
 
-      // Si cumplió todo, cerramos con sobriedad
       if (resultado === 'CUMPLIDO') {
         return bot.sendMessage(
           chatId,
@@ -363,7 +372,6 @@ bot.on('callback_query', async (query) => {
         );
       }
 
-      // Si fue PARCIAL o FALLIDO, activamos automáticamente el Modo Pausa para escuchar qué pasó y reprogramar
       const mensajePausaQuizz = 
         `📊 <b>Revisión Nocturna Registrada</b>\n` +
         `✅ Días al 100%: <b>${metricas.cumplidos}</b> | ⚠️ Parciales: <b>${metricas.parciales}</b> | ❌ Pendientes: <b>${metricas.fallidos}</b>\n\n` +
