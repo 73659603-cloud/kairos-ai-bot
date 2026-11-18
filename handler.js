@@ -30,7 +30,6 @@ async function extraerContenidoMensaje(bot, msg) {
   const itemsExtraidos = [];
   let resumenTexto = "";
 
-  // A. Extraer contenido si el usuario está CITANDO un mensaje o imagen anterior
   if (msg.reply_to_message) {
     const cita = msg.reply_to_message;
     const textoCita = cita.text || cita.caption || "";
@@ -66,7 +65,6 @@ async function extraerContenidoMensaje(bot, msg) {
     }
   }
 
-  // B. Extraer el contenido del mensaje ACTUAL
   if (msg.voice || msg.audio) {
     const media = msg.voice || msg.audio;
     const mime = media.mime_type || "audio/ogg";
@@ -90,7 +88,6 @@ async function extraerContenidoMensaje(bot, msg) {
   return { itemsExtraidos, resumenTexto };
 }
 
-// Extractor blindado para que nunca quede un "}]" suelto ni se corte en listas largas
 function extraerBloqueCalendarJSON(textoRespuesta) {
   const marcador = "[CALENDAR_JSON:";
   const idxInicio = textoRespuesta.indexOf(marcador);
@@ -120,7 +117,6 @@ function extraerBloqueCalendarJSON(textoRespuesta) {
   }
 }
 
-// Envío seguro con soporte de negritas de Telegram
 async function enviarMensajeSeguro(bot, chatId, texto, opcionesExtras = {}) {
   if (!texto || !texto.trim()) return;
   const opciones = { parse_mode: 'Markdown', ...opcionesExtras };
@@ -143,7 +139,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
   bufferMensajes.delete(chatId);
 
   if (itemsJuntos.length === 0) {
-    return bot.sendMessage(chatId, "No hay mensajes pendientes por procesar.");
+    return bot.sendMessage(chatId, "No hay mensajes pendientes en cola.");
   }
 
   const textosParaMemoria = itemsJuntos
@@ -159,14 +155,13 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     await bot.deleteMessage(chatId, msgAnalizando.message_id);
   } catch (e) {}
 
-  // Si los 4 modelos de IA fallaron por saturación, NO perdemos el mensaje del usuario y recomendamos volver en 5 min
   if (respuesta.startsWith("⚠️ *Diagnóstico del sistema IA:*")) {
     bufferMensajes.set(chatId, itemsJuntos);
     return bot.sendMessage(
       chatId,
-      "⏳ <b>Servicio de análisis temporalmente saturado.</b>\n\n" +
-      "En este momento los servidores presentan alta demanda. Tu información (audios, imágenes o textos) ha quedado guardada en memoria para que no tengas que enviarla de nuevo.\n\n" +
-      "💡 <b>Recomendación:</b> Vuelve en unos <b>5 minutos</b> y presiona el botón de abajo para procesarla.",
+      "⏳ <b>Servidor saturado temporalmente</b>\n─────────────────\n\n" +
+      "Tu mensaje quedó guardado en memoria.\n\n" +
+      "💡 Vuelve en <b>5 minutos</b> y presiona el botón de abajo:",
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -178,7 +173,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     );
   }
 
-  // 1. Extraer nota de [MEMORIA: ...] si existe
+  // 1. Extraer nota de [MEMORIA: ...]
   let nuevoResumen = null;
   const matchMemoria = respuesta.match(/\[MEMORIA:([\s\S]*?)\]/i);
   if (matchMemoria) {
@@ -186,7 +181,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     respuesta = respuesta.replace(matchMemoria[0], "").trim();
   }
 
-  // 2. Extraer métricas honestas [PROGRESO_JSON:{...}] si existe y guardarlas en Firebase
+  // 2. Extraer métricas [PROGRESO_JSON:{...}]
   const matchProgreso = respuesta.match(/\[PROGRESO_JSON:(\{[\s\S]*?\})\]/i);
   if (matchProgreso) {
     try {
@@ -198,7 +193,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     respuesta = respuesta.replace(matchProgreso[0], "").trim();
   }
 
-  // 3. Extraer JSON de Calendar sin dejar caracteres sueltos
+  // 3. Extraer JSON de Calendar
   const { textoLimpio, datosCal } = extraerBloqueCalendarJSON(respuesta);
   const respuestaLimpia = textoLimpio.replace(/\*\*/g, '*');
   
@@ -218,24 +213,23 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     }
   }
 
-  // Configuramos los 3 botones cuando hay propuesta de eventos (Confirmar, Corregir horarios y Cancelar)
   let opcionesPropuesta = {};
   if (listaEventos.length > 0 && accionCal === 'PROPONER') {
     eventosPendientes.set(chatId, listaEventos);
     const textoBotonConfirmar = listaEventos.length > 1 
-      ? `✅ Confirmar cambios (${listaEventos.length} bloques)`
-      : `✅ Confirmar en Google Calendar`;
+      ? `✅ Confirmar (${listaEventos.length} bloques)`
+      : `✅ Confirmar en Calendar`;
 
     opcionesPropuesta.reply_markup = {
       inline_keyboard: [
         [{ text: textoBotonConfirmar, callback_data: "CONFIRMAR_EVENTO_IA" }],
-        [{ text: "✏️ Corregir / Ajustar horarios", callback_data: "AJUSTAR_EVENTO_IA" }],
+        [{ text: "✏️ Ajustar horarios", callback_data: "AJUSTAR_EVENTO_IA" }],
         [{ text: "❌ Cancelar", callback_data: "CANCELAR_EVENTO_IA" }]
       ]
     };
   }
 
-  // 4. División inteligente en 2 Bloques (2 burbujas separadas en Telegram)
+  // 4. División en 2 Bloques
   if (respuestaLimpia.includes("[SEPARADOR_BLOQUE]")) {
     const partes = respuestaLimpia.split("[SEPARADOR_BLOQUE]");
     const bloque1 = partes[0].trim();
@@ -251,17 +245,16 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     await enviarMensajeSeguro(bot, chatId, respuestaLimpia, opcionesPropuesta);
   }
 
-  // Si el usuario confirmó por voz o texto ("Sí") y la IA mandó accion: GUARDAR
   if (listaEventos.length > 0 && accionCal === 'GUARDAR') {
     const eventosAGuardar = eventosPendientes.get(chatId) || listaEventos;
     const resultado = await agendarEvento(userData.calendar_email, eventosAGuardar);
 
     if (resultado.exito) {
       const cant = resultado.cantidad || eventosAGuardar.length;
-      await bot.sendMessage(chatId, `✅ <b>Google Calendar actualizado (${cant} bloque(s) procesado(s)).</b>`, { parse_mode: 'HTML' });
+      await bot.sendMessage(chatId, `✅ <b>Calendar actualizado (${cant} bloque(s)).</b>`, { parse_mode: 'HTML' });
       eventosPendientes.delete(chatId);
     } else {
-      await bot.sendMessage(chatId, `⚠️ <b>No se pudo actualizar Google Calendar.</b>\nDetalle: ${resultado.error}`, { parse_mode: 'HTML' });
+      await bot.sendMessage(chatId, `⚠️ <b>Error en Calendar:</b> ${resultado.error}`, { parse_mode: 'HTML' });
     }
   }
 
@@ -273,7 +266,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
   );
 }
 
-// Activar Modo Pausa con tono serio y ejecutivo
 function activarModoPausa(bot, chatId, mensajePersonalizado = null) {
   if (temporizadores.has(chatId)) {
     clearTimeout(temporizadores.get(chatId));
@@ -285,8 +277,8 @@ function activarModoPausa(bot, chatId, mensajePersonalizado = null) {
   }
 
   const textoMostrar = mensajePersonalizado || (
-    "⏸️ <b>Pausa activada. Te escucho.</b>\n\n" +
-    "Envía tus audios, imágenes o textos (puedes contarme tu día para recomendarte cómo dividirlo o indicarme eventos). Cuando termines, presiona <b>Procesar</b> o usa /procesar."
+    "⏸️ <b>Pausa activada. Te escucho.</b>\n─────────────────\n\n" +
+    "Envía tus audios, imágenes o textos.\nAl terminar, toca <b>Procesar</b>."
   );
 
   bot.sendMessage(chatId, textoMostrar, {
@@ -311,12 +303,11 @@ async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
     bufferMensajes.get(chatId).push(...itemsExtraidos);
   }
 
-  // Si está en Modo Pausa, acumula en silencio con aviso sobrio
   if (modoPausa.get(chatId) && !esInstantaneo) {
     const total = bufferMensajes.get(chatId).length;
     return bot.sendMessage(
       chatId,
-      `📥 <i>Recibido (${total} en cola).</i>`,
+      `📥 <i>En cola: ${total}</i>`,
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -328,7 +319,6 @@ async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
     );
   }
 
-  // Modo Fluido: espera 10 segundos en silencio absoluto antes de analizar
   if (temporizadores.has(chatId)) {
     clearTimeout(temporizadores.get(chatId));
   }
