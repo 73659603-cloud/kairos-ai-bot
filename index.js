@@ -832,8 +832,8 @@ bot.onText(/\/probar_quizz/, (msg) => {
   enviarQuizzNocturno(msg.chat.id);
 });
 
-// 6:30 AM — Reporte matutino
-cron.schedule('30 6 * * *', async () => {
+// 7:30 AM — Reporte matutino
+cron.schedule('30 7 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
     if (u.chat_id) {
@@ -842,8 +842,8 @@ cron.schedule('30 6 * * *', async () => {
   }
 }, { timezone: "America/Lima" });
 
-// 9:00 PM — Cierre de jornada
-cron.schedule('0 21 * * *', async () => {
+// 8:30 PM — Cierre de jornada
+cron.schedule('30 20 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
     if (u.chat_id) {
