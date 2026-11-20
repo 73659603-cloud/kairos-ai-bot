@@ -4,6 +4,10 @@ const serviceAccount = process.env.FIREBASE_CREDENTIALS
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
   : null;
 
+// Caché en RAM aprovechando que Railway mantiene el servidor encendido (15 minutos)
+const cacheCalendario = new Map();
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
 const COLORES_CALENDAR = {
   'lavanda': '1',
   'salvia': '2',
@@ -75,6 +79,34 @@ function obtenerClienteCalendar() {
   return google.calendar({ version: 'v3', auth });
 }
 
+// Limpia la caché en RAM de un correo cuando se crea, edita o elimina un evento
+function invalidarCacheCalendar(correoUsuario) {
+  if (!correoUsuario) return;
+  const prefijo = correoUsuario.trim().toLowerCase();
+  for (const key of cacheCalendario.keys()) {
+    if (key.startsWith(prefijo)) {
+      cacheCalendario.delete(key);
+    }
+  }
+}
+
+// Verifica si el correo compartió correctamente su Google Calendar al bot
+async function validarPermisoCalendar(correoUsuario) {
+  try {
+    const calendar = obtenerClienteCalendar();
+    if (!calendar) return { valido: false, error: "Sin credenciales de servicio." };
+
+    await calendar.events.list({
+      calendarId: correoUsuario.trim(),
+      maxResults: 1,
+      timeZone: 'America/Lima'
+    });
+    return { valido: true };
+  } catch (error) {
+    return { valido: false, error: error.message };
+  }
+}
+
 // Busca el ID de un evento por su título y fecha si la IA no tenía el ID exacto a la mano
 async function buscarEventoId(calendar, correoUsuario, tituloBuscar, fechaReferencia) {
   try {
@@ -113,6 +145,7 @@ async function agendarEvento(correoUsuario, datosEvento) {
         if (res.exito) exitos++;
         else ultimoError = res.error;
       }
+      if (exitos > 0) invalidarCacheCalendar(correoUsuario);
       return { exito: exitos > 0, cantidad: exitos, error: ultimoError };
     }
 
@@ -128,6 +161,7 @@ async function agendarEvento(correoUsuario, datosEvento) {
         calendarId: calId,
         eventId: eventId
       });
+      invalidarCacheCalendar(calId);
       console.log("🗑️ Evento eliminado de Google Calendar:", datosEvento.titulo);
       return { exito: true, operacion: 'ELIMINAR' };
     }
@@ -166,10 +200,10 @@ async function agendarEvento(correoUsuario, datosEvento) {
           eventId: eventId,
           resource: recursoEvento
         });
+        invalidarCacheCalendar(calId);
         console.log("✏️ Evento editado en Google Calendar:", datosEvento.titulo);
         return { exito: true, link: respuesta.data.htmlLink, operacion: 'EDITAR' };
       }
-      // Si no existía previamente, lo crea como nuevo para no fallar
     }
 
     // 3. OPERACIÓN CREAR EVENTO NUEVO
@@ -178,6 +212,7 @@ async function agendarEvento(correoUsuario, datosEvento) {
       resource: recursoEvento,
     });
 
+    invalidarCacheCalendar(calId);
     console.log("✅ Evento creado en Google Calendar:", datosEvento.titulo);
     return { exito: true, link: respuesta.data.htmlLink, operacion: 'CREAR' };
   } catch (error) {
@@ -186,65 +221,167 @@ async function agendarEvento(correoUsuario, datosEvento) {
   }
 }
 
-// Lee los eventos de HOY (de 00:00 a 23:59 hora de Perú) con formato visual espaciado para lectura fácil
-async function leerCalendarioDia(correoUsuario, incluirIds = false) {
+// Lee el calendario con caché en RAM (15 min):
+// - incluirIds = true (para la IA): lee HOY + próximos 2 días en formato compacto para ahorrar tokens
+// - incluirIds = false (para Telegram): lee HOY organizado por Mañana / Tarde / Noche
+async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefresco = false) {
   try {
+    const calId = correoUsuario.trim();
+    const cacheKey = `${calId.toLowerCase()}_${incluirIds ? 'ia3d' : 'tg1d'}`;
+    const ahora = Date.now();
+
+    if (!forzarRefresco && cacheCalendario.has(cacheKey)) {
+      const cached = cacheCalendario.get(cacheKey);
+      if (ahora - cached.timestamp < CACHE_TTL_MS) {
+        return cached.data;
+      }
+    }
+
     const calendar = obtenerClienteCalendar();
     if (!calendar) return "No se pudo conectar al calendario.";
 
-    const partesPeru = new Intl.DateTimeFormat('en-CA', {
+    const hoyDate = new Date();
+    const partesHoy = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/Lima',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit'
-    }).format(new Date());
+    }).format(hoyDate);
 
-    const inicioHoyPeru = `${partesPeru}T00:00:00-05:00`;
-    const finHoyPeru = `${partesPeru}T23:59:59-05:00`;
+    const inicioPeru = `${partesHoy}T00:00:00-05:00`;
+
+    let finPeru = `${partesHoy}T23:59:59-05:00`;
+    if (incluirIds) {
+      // Para la IA incluimos hoy + próximos 2 días (total 3 días)
+      const enDosDias = new Date(hoyDate.getTime() + 2 * 24 * 60 * 60 * 1000);
+      const partesFin = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Lima',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(enDosDias);
+      finPeru = `${partesFin}T23:59:59-05:00`;
+    }
 
     const res = await calendar.events.list({
-      calendarId: correoUsuario.trim(),
-      timeMin: inicioHoyPeru,
-      timeMax: finHoyPeru,
-      maxResults: 30,
+      calendarId: calId,
+      timeMin: inicioPeru,
+      timeMax: finPeru,
+      maxResults: incluirIds ? 45 : 30,
       singleEvents: true,
       orderBy: 'startTime',
       timeZone: 'America/Lima'
     });
 
     const eventos = res.data.items;
+    let salida = "";
+
     if (!eventos || eventos.length === 0) {
-      return "Hoy no tienes ningún bloque agendado en tu Google Calendar.";
+      salida = incluirIds
+        ? "Sin bloques agendados para hoy ni los próximos 2 días."
+        : "Hoy no tienes ningún bloque agendado en tu Google Calendar.";
+      cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+      return salida;
     }
 
-    // Formato compacto con ID cuando lo lee la IA internamente
+    // Formato compacto con ID (ahorra tokens) cuando lo lee la IA internamente
     if (incluirIds) {
-      return eventos.map((e, idx) => {
-        const inicio = e.start.dateTime 
-          ? new Date(e.start.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
-          : "Todo el día";
-        const fin = e.end.dateTime 
-          ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
+      salida = eventos.map((e, idx) => {
+        const esTodoElDia = !e.start.dateTime;
+        const fechaBase = e.start.dateTime || e.start.date;
+        const fechaCorta = new Date(fechaBase).toLocaleDateString("es-PE", {
+          timeZone: "America/Lima",
+          weekday: 'short',
+          day: '2-digit',
+          month: '2-digit'
+        });
+
+        if (esTodoElDia) {
+          return `${idx + 1}. [ID:${e.id}] ${fechaCorta} (Todo el día) | ${e.summary}`;
+        }
+
+        const inicio = new Date(e.start.dateTime).toLocaleTimeString("es-PE", {
+          timeZone: "America/Lima",
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        });
+        const fin = e.end.dateTime
+          ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", {
+              timeZone: "America/Lima",
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false
+            })
           : "";
-        return `${idx + 1}. [ID:${e.id}] ${e.summary} (${inicio}${fin ? ' - ' + fin : ''}) | Desc: ${e.description || 'Sin descripción'}`;
+
+        return `${idx + 1}. [ID:${e.id}] ${fechaCorta} ${inicio}${fin ? '-' + fin : ''} | ${e.summary}`;
       }).join("\n");
+
+      cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+      return salida;
     }
 
-    // Formato visual espaciado (doble salto de línea) cuando se muestra al usuario en Telegram
-    return eventos.map((e, idx) => {
-      const inicio = e.start.dateTime 
-        ? new Date(e.start.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
-        : "Todo el día";
-      const fin = e.end.dateTime 
-        ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", { timeZone: "America/Lima", hour: '2-digit', minute: '2-digit' })
+    // Formato visual organizado por franjas (Mañana / Tarde / Noche) para Telegram
+    const todoElDia = [];
+    const manana = [];
+    const tarde = [];
+    const noche = [];
+
+    for (const e of eventos) {
+      if (!e.start.dateTime) {
+        todoElDia.push(`• 📌 <b>${e.summary}</b> <i>(Todo el día)</i>`);
+        continue;
+      }
+
+      const dInicio = new Date(e.start.dateTime);
+      const hora24 = parseInt(
+        new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Lima',
+          hour: '2-digit',
+          hour12: false
+        }).format(dInicio),
+        10
+      );
+
+      const inicioTxt = dInicio.toLocaleTimeString("es-PE", {
+        timeZone: "America/Lima",
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      const finTxt = e.end.dateTime
+        ? new Date(e.end.dateTime).toLocaleTimeString("es-PE", {
+            timeZone: "America/Lima",
+            hour: '2-digit',
+            minute: '2-digit'
+          })
         : "";
-      const horarioTexto = fin ? `${inicio} – ${fin}` : inicio;
-      return `${idx + 1}. 📌 <b>${e.summary}</b>\n   ⏰ ${horarioTexto}`;
-    }).join("\n\n");
+      const horarioTexto = finTxt ? `${inicioTxt} – ${finTxt}` : inicioTxt;
+      const linea = `• <b>${e.summary}</b>\n   ⏰ ${horarioTexto}`;
+
+      if (hora24 < 12) manana.push(linea);
+      else if (hora24 < 18) tarde.push(linea);
+      else noche.push(linea);
+    }
+
+    const secciones = [];
+    if (todoElDia.length > 0) secciones.push(`📌 <b>Todo el día</b>\n${todoElDia.join("\n\n")}`);
+    if (manana.length > 0) secciones.push(`🌅 <b>Mañana</b>\n${manana.join("\n\n")}`);
+    if (tarde.length > 0) secciones.push(`🌤️ <b>Tarde</b>\n${tarde.join("\n\n")}`);
+    if (noche.length > 0) secciones.push(`🌙 <b>Noche</b>\n${noche.join("\n\n")}`);
+
+    salida = secciones.join("\n\n");
+    cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+    return salida;
   } catch (error) {
     console.error("Error leyendo Calendar:", error.message);
     return "No se pudo leer tu Google Calendar (verifica que compartiste permiso de editor).";
   }
 }
 
-module.exports = { agendarEvento, leerCalendarioDia };
+module.exports = {
+  agendarEvento,
+  leerCalendarioDia,
+  validarPermisoCalendar,
+  invalidarCacheCalendar
+};

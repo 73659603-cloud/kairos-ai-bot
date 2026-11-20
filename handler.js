@@ -1,5 +1,5 @@
 const { procesarConIA } = require("./gemini");
-const { actualizarMemoria, registrarProgresoDetallado } = require("./firebase");
+const { actualizarMemoria, registrarProgresoDetallado, saveUser } = require("./firebase");
 const { agendarEvento } = require("./calendar");
 
 const bufferMensajes = new Map();
@@ -146,22 +146,27 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
     .map(i => (typeof i === "string" ? i : i.contenido || i.caption || "[Audio/Imagen]"))
     .join("\n");
 
-  const msgAnalizando = await bot.sendMessage(chatId, "⏳ <i>Analizando...</i>", { parse_mode: 'HTML' });
+  // Indicador nativo "escribiendo..." en lugar de enviar/borrar mensaje extra
+  bot.sendChatAction(chatId, 'typing').catch(() => {});
+  const intervaloTyping = setInterval(() => {
+    bot.sendChatAction(chatId, 'typing').catch(() => {});
+  }, 4000);
 
-  const apiKey = userData.gemini_api_key; 
-  let respuesta = await procesarConIA(apiKey, itemsJuntos, userData);
-
+  let respuesta;
   try {
-    await bot.deleteMessage(chatId, msgAnalizando.message_id);
-  } catch (e) {}
+    const apiKey = userData.gemini_api_key;
+    respuesta = await procesarConIA(apiKey, itemsJuntos, userData);
+  } finally {
+    clearInterval(intervaloTyping);
+  }
 
   if (respuesta.startsWith("⚠️ *Diagnóstico del sistema IA:*")) {
     bufferMensajes.set(chatId, itemsJuntos);
     return bot.sendMessage(
       chatId,
-      "⏳ <b>Servidor saturado temporalmente</b>\n─────────────────\n\n" +
+      "⏳ <b>Límite gratuito de Gemini alcanzado temporalmente</b>\n─────────────────\n\n" +
       "Tu mensaje quedó guardado en memoria.\n\n" +
-      "💡 Vuelve en <b>5 minutos</b> y presiona el botón de abajo:",
+      "💡 Espera <b>30 a 60 segundos</b> y presiona el botón de abajo:",
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -216,6 +221,9 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
   let opcionesPropuesta = {};
   if (listaEventos.length > 0 && accionCal === 'PROPONER') {
     eventosPendientes.set(chatId, listaEventos);
+    // Respaldo en Firebase para que los botones no mueran si Railway reinicia
+    saveUser(chatId, { eventos_pendientes: listaEventos }).catch(() => {});
+
     const textoBotonConfirmar = listaEventos.length > 1 
       ? `✅ Confirmar (${listaEventos.length} bloques)`
       : `✅ Confirmar en Calendar`;
@@ -246,13 +254,14 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData) {
   }
 
   if (listaEventos.length > 0 && accionCal === 'GUARDAR') {
-    const eventosAGuardar = eventosPendientes.get(chatId) || listaEventos;
+    const eventosAGuardar = eventosPendientes.get(chatId) || userData.eventos_pendientes || listaEventos;
     const resultado = await agendarEvento(userData.calendar_email, eventosAGuardar);
 
     if (resultado.exito) {
       const cant = resultado.cantidad || eventosAGuardar.length;
       await bot.sendMessage(chatId, `✅ <b>Calendar actualizado (${cant} bloque(s)).</b>`, { parse_mode: 'HTML' });
       eventosPendientes.delete(chatId);
+      saveUser(chatId, { eventos_pendientes: null }).catch(() => {});
     } else {
       await bot.sendMessage(chatId, `⚠️ <b>Error en Calendar:</b> ${resultado.error}`, { parse_mode: 'HTML' });
     }
@@ -323,7 +332,8 @@ async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
     clearTimeout(temporizadores.get(chatId));
   }
 
-  const tiempoEspera = esInstantaneo ? 100 : 10000;
+  // Reducido de 10s a 3s para respuesta rápida (para ráfagas largas está /pausa)
+  const tiempoEspera = esInstantaneo ? 100 : 3000;
 
   const nuevoTimer = setTimeout(async () => {
     await ejecutarAnalisisBuffer(bot, chatId, userData);

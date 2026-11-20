@@ -1,8 +1,19 @@
 const TelegramBot = require('node-telegram-bot-api');
 const cron = require('node-cron');
 const { manejarMensaje, eventosPendientes, activarModoPausa, ejecutarAnalisisBuffer } = require('./handler');
-const { getUser, saveUser, getAllUsers, registrarLogro, actualizarMemoria, limpiarUsuariosInactivos } = require('./firebase');
-const { agendarEvento, leerCalendarioDia } = require('./calendar');
+const {
+  getUser,
+  saveUser,
+  getAllUsers,
+  registrarLogro,
+  actualizarMemoria,
+  limpiarUsuariosInactivos,
+  evaluarYCerrarDiaHeldyn,
+  obtenerUsuarioHeldyn,
+  obtenerFechaHoyPeru
+} = require('./firebase');
+const { agendarEvento, leerCalendarioDia, validarPermisoCalendar } = require('./calendar');
+const { validarApiKeyGemini } = require('./gemini');
 
 const token = process.env.TELEGRAM_TOKEN;
 const bot = new TelegramBot(token, { polling: true });
@@ -30,58 +41,60 @@ const borradoresPrioridades = new Map();
 const campoEditando = new Map();
 
 // =========================================================================
-// 🔒 COMANDOS SECRETOS EXCLUSIVOS PARA TI (NO APARECEN EN EL MENÚ PÚBLICO)
+// 🔒 COMANDO SECRETO EXCLUSIVO Y BLOQUEADO PARA HELDYN
 // =========================================================================
 
 bot.onText(/\/heldyn/, async (msg) => {
   const chatId = msg.chat.id;
+
+  // Protección: si existe HELDYN_CHAT_ID en Railway solo acepta ese ID; si no, se bloquea al primer usuario que lo active
+  const envHeldynId = process.env.HELDYN_CHAT_ID ? process.env.HELDYN_CHAT_ID.toString().trim() : null;
+  if (envHeldynId && chatId.toString() !== envHeldynId) {
+    return;
+  }
+  if (!envHeldynId) {
+    const heldynActual = await obtenerUsuarioHeldyn();
+    if (heldynActual && heldynActual.chat_id && heldynActual.chat_id.toString() !== chatId.toString()) {
+      return;
+    }
+  }
+
   const perfilMaestroBenjamin = 
     `🥇 <b>1. Misión Beca (U):</b> Notas sobresalientes y evaluaciones cada 4 semanas (bloques de 45-60 min).\n\n` +
     `🥈 <b>2. Físico y Confianza:</b> Bajar de 88kg (~1,950 kcal/día, alta proteína, 0 calorías líquidas, 3L agua, entrenar 30-45 min) y cuidado personal impecable.\n\n` +
     `🥉 <b>3. Fluxia:</b> Agencia B2B fluxiaperu.com (3 bloques/semana).\n\n` +
     `🏅 <b>4. Heldyn Audio:</b> YouTube y web IEMs (fines de semana).\n\n` +
     `🎬 <b>5. Inglés:</b> Inmersión pasiva en series/videos.\n\n` +
-    `💼 <b>6. Portafolio y LinkedIn:</b> 1 publicación cada domingo.\n\n` +
-    `⚠️ REGLA ESPECIAL DEL ENTRENADOR PERSONAL PARA ESTE USUARIO: 1) Lleva en la etiqueta [MEMORIA: ...] su CONTADOR DIARIO DE DÉFICIT (~1,950 kcal y 3L de agua) separando cada dato con " | " (ej. Peso: 88kg | Meta: 1950 kcal y 3L agua | Hoy: 280 kcal | Almuerzo: 12:35pm). 2) Registra con honestidad en [PROGRESO_JSON:{...}] sus bloques de estudio, minutos de ejercicio, hábitos cumplidos y también sus RETROCESOS cuando falle. 3) Si se desanima o cae en el "Todo o Nada", confróntalo con sus métricas reales de Firebase, recuérdale que construyó Heldyn Audio y Fluxia en 1er ciclo y que su foco es la BECA (#1) y su FÍSICO (#2).`;
+    `💼 <b>6. Portafolio y LinkedIn:</b> 1 publicación cada domingo.`;
+
+  const userActual = await getUser(chatId);
+  const hoy = obtenerFechaHoyPeru();
 
   await saveUser(chatId, {
+    chat_id: chatId,
+    es_heldyn: true,
     prioridades_texto: perfilMaestroBenjamin,
     registrado: true,
-    resumen_memoria: "Peso inicial: 88 kg | Meta diaria: ~1,950 kcal y 3L agua | Consumo hoy: 0 kcal | Foco #1: Beca U | Foco #2: Físico y Confianza"
+    resumen_memoria: (userActual && userActual.resumen_memoria) ? userActual.resumen_memoria : "Foco #1: Beca U | Foco #2: Físico y Confianza",
+    diario: (userActual && userActual.diario && userActual.diario.fecha === hoy)
+      ? userActual.diario
+      : { fecha: hoy, kcal_hoy: 0, agua_hoy_ml: 0, evaluado: false }
   });
   estadoRegistro.delete(chatId);
   campoEditando.delete(chatId);
 
   bot.sendMessage(
     chatId,
-    "🔒 <b>Modo Personal Activado</b>\n─────────────────\n\n• Matriz de 6 niveles cargada.\n• Meta diaria: ~1,950 kcal y 3L agua.\n• Métricas honestas activas.",
+    "🔒 <b>Modo Heldyn Activado</b>\n─────────────────\n\n" +
+    "• Matriz personal de 6 niveles cargada.\n\n" +
+    "• Contador exacto de déficit (~1,950 kcal) y agua (3L) activo.\n\n" +
+    "• Cierre automático diario a las 11:55 PM.",
     { parse_mode: 'HTML' }
   );
 });
 
-bot.onText(/\/demo/, async (msg) => {
-  const chatId = msg.chat.id;
-  const perfilDemoClase = 
-    `🥇 <b>Prioridad 1 (Estudios):</b> Evaluaciones continuas cada 4 semanas.\n\n` +
-    `🥈 <b>Prioridad 2 (Salud):</b> Dormir 7h y entrenar 40 min.\n\n` +
-    `🥉 <b>Prioridad 3 (Proyectos):</b> Práctica de programación e inglés.\n\n` +
-    `⏰ <b>Horario fijo:</b> Clases en la mañana.\n\n` +
-    `⏳ <b>Obstáculo:</b> Procrastinación en la tarde.`;
-
-  await saveUser(chatId, {
-    prioridades_texto: perfilDemoClase,
-    registrado: true,
-    historial_activo: [],
-    resumen_memoria: "Perfil: Estudiante Ing. de Sistemas | Meta: Aprobar evaluaciones continuas"
-  });
-  estadoRegistro.delete(chatId);
-  campoEditando.delete(chatId);
-
-  bot.sendMessage(chatId, "🎓 <b>Modo Exposición Activado</b>\nPerfil académico estándar cargado.", { parse_mode: 'HTML' });
-});
-
 // ==========================================
-// COMANDO /progreso (LIMPIO, CORTO Y ORDENADO PARA CELULAR)
+// COMANDO /progreso (HONESTA Y SEPARADA: GENERAL VS HELDYN)
 // ==========================================
 async function enviarTableroProgreso(chatId) {
   const userData = await getUser(chatId);
@@ -93,44 +106,79 @@ async function enviarTableroProgreso(chatId) {
   const cumplidos = m.cumplidos || 0;
   const parciales = m.parciales || 0;
   const fallidos = m.fallidos || 0;
+  const totalDias = cumplidos + parciales + fallidos;
   const bloquesEstudio = m.bloques_estudio || 0;
-  const minEjercicio = m.minutos_ejercicio || 0;
-  const diasHabitos = m.dias_habitos_ok || 0;
   const retrocesos = m.retrocesos || 0;
 
-  const puntosPositivos = (cumplidos * 2) + parciales + bloquesEstudio + diasHabitos + (minEjercicio > 0 ? Math.ceil(minEjercicio / 30) : 0);
-  const totalEventos = puntosPositivos + retrocesos;
-  const porcentaje = totalEventos > 0 ? Math.round((puntosPositivos / totalEventos) * 100) : 100;
+  // Consistencia REAL basada únicamente en cierres de jornada (Cumplido=1, Parcial=0.5, Fallido=0)
+  let lineaConsistencia = "";
+  if (totalDias === 0) {
+    lineaConsistencia = `📈 <b>Consistencia:</b> <i>Sin datos aún (haz tu primer cierre en /probar_quizz)</i>`;
+  } else {
+    const porcentaje = Math.round(((cumplidos + (parciales * 0.5)) / totalDias) * 100);
+    const bloquesLlenos = Math.max(0, Math.min(10, Math.round(porcentaje / 10)));
+    const barraVisual = "█".repeat(bloquesLlenos) + "░".repeat(10 - bloquesLlenos);
+    lineaConsistencia = `📈 <b>Consistencia:</b> <code>[${barraVisual}]</code> <b>${porcentaje}%</b> <i>(${totalDias} días)</i>`;
+  }
 
-  const bloquesLlenos = Math.max(0, Math.min(10, Math.round(porcentaje / 10)));
-  const barraVisual = "█".repeat(bloquesLlenos) + "░".repeat(10 - bloquesLlenos);
+  const bitacoraCruda = (userData.resumen_memoria || "").trim();
+  const tieneBitacora = bitacoraCruda && bitacoraCruda !== "Cuenta configurada." && bitacoraCruda !== "Sin notas activas." && bitacoraCruda !== "Sin resumen previo.";
+  const bloqueBitacora = tieneBitacora
+    ? `\n\n─────────────────\n\n📝 <b>Notas activas:</b>\n${bitacoraCruda.split("|").map(i => `• ${i.trim()}`).join("\n")}`
+    : "";
 
-  const lineaPeso = m.peso_actual ? `\n⚖️ <b>Peso actual:</b> ${m.peso_actual} kg` : "";
+  // VISTA EXCLUSIVA PARA HELDYN
+  if (userData.es_heldyn) {
+    const hoy = obtenerFechaHoyPeru();
+    const diario = (userData.diario && userData.diario.fecha === hoy)
+      ? userData.diario
+      : { kcal_hoy: 0, agua_hoy_ml: 0 };
 
-  // Formateamos la bitácora en viñetas verticales limpias en vez de un párrafo pegado con "|"
-  const bitacoraCruda = userData.resumen_memoria || "Sin registros hoy.";
-  const bitacoraEnLista = bitacoraCruda
-    .split("|")
-    .map(item => `• ${item.trim()}`)
-    .join("\n");
+    const aguaLitros = (diario.agua_hoy_ml / 1000).toFixed(2);
+    const minEjercicio = m.minutos_ejercicio || 0;
+    const defOk = m.dias_deficit_ok || 0;
+    const defFallo = m.dias_deficit_fallo || 0;
+    const aguaOk = m.dias_agua_ok || 0;
+    const aguaFallo = m.dias_agua_fallo || 0;
+    const lineaPeso = m.peso_actual ? `\n⚖️ <b>Peso actual:</b> ${m.peso_actual} kg` : "";
 
-  const textoProgreso = 
+    const textoHeldyn =
+      `📊 <b>PROGRESO — MODO HELDYN</b>\n` +
+      `─────────────────\n\n` +
+      `${lineaConsistencia}\n\n` +
+      `✅ <b>Jornadas al 100%:</b> ${cumplidos}\n` +
+      `⚠️ <b>Parciales:</b> ${parciales}\n` +
+      `❌ <b>Fallidas:</b> ${fallidos}\n\n` +
+      `─────────────────\n\n` +
+      `🔥 <b>HOY EN VIVO</b>\n` +
+      `• <b>Calorías:</b> ${diario.kcal_hoy} / 1,950 kcal\n` +
+      `• <b>Agua:</b> ${aguaLitros} / 3.00 L\n\n` +
+      `─────────────────\n\n` +
+      `🏆 <b>MARCADOR DE HÁBITOS Y ENFOQUE</b>\n` +
+      `🥗 <b>Déficit calórico:</b> ${defOk} logrados | ${defFallo} fallados\n` +
+      `💧 <b>Meta de agua (3L):</b> ${aguaOk} logrados | ${aguaFallo} fallados\n` +
+      `📚 <b>Bloques completados:</b> ${bloquesEstudio}\n` +
+      `🏋️ <b>Ejercicio total:</b> ${minEjercicio} min\n` +
+      `🔻 <b>Retrocesos:</b> ${retrocesos}${lineaPeso}` +
+      `${bloqueBitacora}`;
+
+    return bot.sendMessage(chatId, textoHeldyn, { parse_mode: 'HTML' });
+  }
+
+  // VISTA GENERAL PARA BETA TESTERS
+  const textoGeneral = 
     `📊 <b>PROGRESO Y CONSISTENCIA</b>\n` +
     `─────────────────\n\n` +
-    `📈 <b>Consistencia:</b> <code>[${barraVisual}]</code> <b>${porcentaje}%</b>\n\n` +
+    `${lineaConsistencia}\n\n` +
     `✅ <b>Días al 100%:</b> ${cumplidos}\n` +
     `⚠️ <b>Días parciales:</b> ${parciales}\n` +
     `❌ <b>Días fallidos:</b> ${fallidos}\n\n` +
     `─────────────────\n\n` +
-    `📚 <b>Bloques cumplidos:</b> ${bloquesEstudio}\n` +
-    `🏋️ <b>Ejercicio total:</b> ${minEjercicio} min\n` +
-    `💧 <b>Días de hábitos:</b> ${diasHabitos}\n` +
-    `🔻 <b>Retrocesos:</b> ${retrocesos}${lineaPeso}\n\n` +
-    `─────────────────\n\n` +
-    `📝 <b>Bitácora activa:</b>\n` +
-    `${bitacoraEnLista}`;
+    `📚 <b>Bloques completados:</b> ${bloquesEstudio}\n` +
+    `🔻 <b>Retrocesos registrados:</b> ${retrocesos}` +
+    `${bloqueBitacora}`;
 
-  bot.sendMessage(chatId, textoProgreso, { parse_mode: 'HTML' });
+  bot.sendMessage(chatId, textoGeneral, { parse_mode: 'HTML' });
 }
 
 bot.onText(/\/progreso/, (msg) => {
@@ -138,30 +186,34 @@ bot.onText(/\/progreso/, (msg) => {
 });
 
 // ==========================================
-// COMANDO /guia (LIMPIO Y ESPACIADO)
+// COMANDO /guia (GENERAL, CLARA Y CON AIRE VISUAL)
 // ==========================================
 function enviarGuiaUso(chatId) {
   const textoGuia = 
     `📘 <b>GUÍA RÁPIDA — KAIROS AI</b>\n` +
     `─────────────────\n\n` +
-    `🎙️ <b>1. Organizar tu día</b>\n` +
-    `Envía un audio, texto o imagen con tus pendientes. Analizaré tu Calendar para armar tu horario.\n\n` +
-    `📅 <b>2. Agendar bloques</b>\n` +
-    `• <b>Rápido:</b> Indica actividad y hora.\n` +
-    `• <b>Detallado:</b> Indica título, día, hora, aviso, color y descripción.\n\n` +
-    `🎨 <b>3. Colores oficiales</b>\n` +
-    `• Tomate (Rojo) • Mandarina (Naranja)\n` +
-    `• Plátano (Amarillo) • Salvia (Menta)\n` +
-    `• Albahaca (Verde) • Pavo real (Celeste)\n` +
-    `• Arándano (Azul) • Lavanda (Lila)\n` +
-    `• Uva (Morado) • Flamenco (Rosa)\n` +
-    `• Grafito (Gris)\n\n` +
-    `✏️ <b>4. Editar o eliminar</b>\n` +
-    `Pídeme mover horarios, cambiar detalles o borrar eventos.\n\n` +
-    `📊 <b>5. Métricas (/progreso)</b>\n` +
-    `Indícame tus avances o retrocesos para mantener tu estadística al día.`;
+    `🎙️ <b>1. Habla natural</b>\n` +
+    `Envíame texto, notas de voz o fotos (horarios, apuntes o pendientes). Reviso tu Calendar para ayudarte a priorizar.\n\n` +
+    `📅 <b>2. Controla tu Google Calendar</b>\n` +
+    `• <i>"Agenda estudiar Cálculo mañana de 4pm a 6pm"</i>\n` +
+    `• <i>"Mueve mi reunión de hoy a las 7pm"</i>\n` +
+    `• <i>"Elimina el bloque de repaso"</i>\n\n` +
+    `⏸️ <b>3. Respuesta rápida y Modo Pausa</b>\n` +
+    `Respondo en ~3 segundos. Si vas a mandar varios audios o fotos seguidos, usa /pausa y toca <b>Procesar</b> al terminar.\n\n` +
+    `⚙️ <b>4. Comandos clave</b>\n` +
+    `• /mi_dia — Ver tu agenda de hoy ordenada\n` +
+    `• /progreso — Ver tu consistencia real\n` +
+    `• /prioridades — Editar tus metas\n` +
+    `• /probar_quizz — Cerrar tu jornada`;
 
-  bot.sendMessage(chatId, textoGuia, { parse_mode: 'HTML' });
+  bot.sendMessage(chatId, textoGuia, {
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🎨 Ver colores de Calendar", callback_data: "VER_COLORES_CALENDAR" }]
+      ]
+    }
+  });
 }
 
 bot.onText(/\/guia/, (msg) => {
@@ -273,7 +325,6 @@ bot.onText(/\/start/, async (msg) => {
   const chatId = msg.chat.id;
   const userData = await getUser(chatId);
 
-  // Si el usuario ya estaba registrado y solo borró/limpió el chat, mantenemos su sesión intacta
   if (userData && userData.registrado) {
     estadoRegistro.delete(chatId);
     campoEditando.delete(chatId);
@@ -315,6 +366,22 @@ bot.on('callback_query', async (query) => {
     return;
   }
 
+  if (data === 'VER_COLORES_CALENDAR') {
+    await bot.answerCallbackQuery(query.id);
+    return bot.sendMessage(
+      chatId,
+      "🎨 <b>COLORES DE GOOGLE CALENDAR</b>\n─────────────────\n\n" +
+      "Puedes pedirme cualquier color por su nombre común:\n\n" +
+      "• Tomate (Rojo) • Mandarina (Naranja)\n" +
+      "• Plátano (Amarillo) • Salvia (Menta)\n" +
+      "• Albahaca (Verde) • Pavo real (Celeste)\n" +
+      "• Arándano (Azul) • Lavanda (Lila)\n" +
+      "• Uva (Morado) • Flamenco (Rosa)\n" +
+      "• Grafito (Gris)",
+      { parse_mode: 'HTML' }
+    );
+  }
+
   if (data === 'PROCESAR_COLA_MANUAL' || data === 'REINTENTAR_ANALISIS_IA') {
     await bot.answerCallbackQuery(query.id, { text: "Procesando..." });
     const userData = await getUser(chatId);
@@ -343,14 +410,14 @@ bot.on('callback_query', async (query) => {
 
   if (data === 'CONFIRMAR_EVENTO_IA') {
     await bot.answerCallbackQuery(query.id, { text: "Actualizando Calendar..." });
-    const pendientes = eventosPendientes.get(chatId);
-    if (!pendientes) {
+    const userData = await getUser(chatId);
+    const pendientes = eventosPendientes.get(chatId) || (userData && userData.eventos_pendientes);
+    if (!pendientes || (Array.isArray(pendientes) && pendientes.length === 0)) {
       return bot.sendMessage(chatId, "⚠️ Esta propuesta ya fue procesada.");
     }
 
     const listaEventos = Array.isArray(pendientes) ? pendientes : [pendientes];
-    await bot.sendMessage(chatId, `⏳ <i>Aplicando ${listaEventos.length} cambio(s)...</i>`, { parse_mode: 'HTML' });
-    const userData = await getUser(chatId);
+    bot.sendChatAction(chatId, 'typing').catch(() => {});
 
     let exitos = 0;
     let detalleCambios = [];
@@ -370,6 +437,7 @@ bot.on('callback_query', async (query) => {
 
     if (exitos > 0) {
       eventosPendientes.delete(chatId);
+      saveUser(chatId, { eventos_pendientes: null }).catch(() => {});
       await bot.sendMessage(
         chatId, 
         `✅ <b>Calendar actualizado (${exitos})</b>\n─────────────────\n\n` +
@@ -389,18 +457,45 @@ bot.on('callback_query', async (query) => {
 
   if (data === 'CANCELAR_EVENTO_IA') {
     eventosPendientes.delete(chatId);
+    saveUser(chatId, { eventos_pendientes: null }).catch(() => {});
     await bot.answerCallbackQuery(query.id, { text: "Cancelado" });
     await bot.sendMessage(chatId, "❌ Propuesta descartada.");
     return;
   }
 
   if (data === 'CALENDAR_COMPARTIDO') {
-    await bot.answerCallbackQuery(query.id);
+    await bot.answerCallbackQuery(query.id, { text: "Verificando conexión..." });
+    const userData = await getUser(chatId);
+    const correo = userData && userData.calendar_email;
+
+    if (correo) {
+      const check = await validarPermisoCalendar(correo);
+      if (!check.valido) {
+        return bot.sendMessage(
+          chatId,
+          "⚠️ <b>Aún no detecto permiso en tu Calendar</b>\n─────────────────\n\n" +
+          `Verifica que agregaste este correo con permiso de edición:\n<code>${BOT_SERVICE_EMAIL}</code>\n\n` +
+          `Correo ingresado: <b>${correo}</b>\n\n` +
+          "Cuando lo compartas, vuelve a tocar el botón:",
+          {
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "✅ Reintentar verificación", callback_data: "CALENDAR_COMPARTIDO" }],
+                [{ text: "✏️ Cambiar mi correo", callback_data: "REINICIAR_CUENTA_CERO" }]
+              ]
+            }
+          }
+        );
+      }
+    }
+
     estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     campoEditando.delete(chatId);
 
     await bot.sendMessage(
       chatId,
+      "✅ <b>Google Calendar conectado.</b>\n\n" +
       "🔑 <b>PASO 3 de 4: API Key de Gemini</b>\n─────────────────\n\n" +
       "Genera tu clave en Google AI Studio y pégala aquí.\n\n" +
       `🎥 <b>Video tutorial:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
@@ -441,7 +536,7 @@ bot.on('callback_query', async (query) => {
       registrado: true,
       inicio_semana: (usuarioPrevio && usuarioPrevio.inicio_semana) ? usuarioPrevio.inicio_semana : Date.now(),
       historial_activo: (usuarioPrevio && usuarioPrevio.historial_activo) ? usuarioPrevio.historial_activo : [],
-      resumen_memoria: (usuarioPrevio && usuarioPrevio.resumen_memoria) ? usuarioPrevio.resumen_memoria : "Cuenta configurada."
+      resumen_memoria: (usuarioPrevio && usuarioPrevio.resumen_memoria) ? usuarioPrevio.resumen_memoria : "Sin notas activas."
     });
 
     estadoRegistro.delete(chatId);
@@ -471,7 +566,7 @@ bot.on('callback_query', async (query) => {
     const metricas = await registrarLogro(chatId, resultado);
     const userData = await getUser(chatId);
     const agendaHoy = (userData && userData.calendar_email)
-      ? await leerCalendarioDia(userData.calendar_email)
+      ? await leerCalendarioDia(userData.calendar_email, false, true)
       : "Sin eventos registrados hoy";
 
     await bot.answerCallbackQuery(query.id, { text: "Registrado" });
@@ -538,6 +633,9 @@ bot.on('message', async (msg) => {
   const estadoActual = estadoRegistro.get(chatId);
 
   if (estadoActual === 'ESPERANDO_CORREO' && texto) {
+    if (!texto.includes('@') || !texto.includes('.')) {
+      return bot.sendMessage(chatId, "⚠️ Eso no parece un correo válido. Ingresa tu correo de Google Calendar:");
+    }
     await saveUser(chatId, { calendar_email: texto.trim() });
     estadoRegistro.set(chatId, 'CONFIRMAR_CALENDAR');
     
@@ -575,13 +673,20 @@ bot.on('message', async (msg) => {
   }
 
   if (estadoActual === 'ESPERANDO_API_KEY' && texto) {
-    if (texto.trim().length < 15) {
-      return bot.sendMessage(chatId, "⚠️ Clave inválida. Pega tu API Key completa:");
+    bot.sendChatAction(chatId, 'typing').catch(() => {});
+    const validacion = await validarApiKeyGemini(texto.trim());
+    if (!validacion.valida) {
+      return bot.sendMessage(
+        chatId,
+        `⚠️ <b>API Key rechazada:</b> ${validacion.error}\n\nVerifica que la copiaste completa desde Google AI Studio e inténtalo de nuevo:`,
+        { parse_mode: 'HTML' }
+      );
     }
+
     await saveUser(chatId, { gemini_api_key: texto.trim() });
     estadoRegistro.set(chatId, 'ESPERANDO_DESAFIOS');
     
-    await bot.sendMessage(chatId, "✅ <b>API Key guardada.</b>\n\n<b>PASO 4 de 4:</b> Define tus prioridades abajo o escríbelas en un mensaje:", { parse_mode: 'HTML' });
+    await bot.sendMessage(chatId, "✅ <b>API Key verificada y guardada.</b>\n\n<b>PASO 4 de 4:</b> Define tus prioridades abajo o escríbelas en un mensaje:", { parse_mode: 'HTML' });
     await abrirCuadroPrioridades(chatId);
     return;
   }
@@ -593,7 +698,7 @@ bot.on('message', async (msg) => {
       registrado: true,
       inicio_semana: (usuarioPrevio && usuarioPrevio.inicio_semana) ? usuarioPrevio.inicio_semana : Date.now(),
       historial_activo: (usuarioPrevio && usuarioPrevio.historial_activo) ? usuarioPrevio.historial_activo : [],
-      resumen_memoria: "Cuenta configurada."
+      resumen_memoria: "Sin notas activas."
     });
     estadoRegistro.delete(chatId);
     
@@ -623,8 +728,15 @@ bot.on('message', async (msg) => {
 });
 
 // =========================================================================
-// ☀️ REPORTE MATUTINO (6:30 AM), 🌙 QUIZZ NOCTURNO (9:00 PM) Y LIMPIEZA
+// ☀️ REPORTE MATUTINO /mi_dia (ORGANIZADO), 🌙 QUIZZ (9 PM) Y CRONS
 // =========================================================================
+
+function obtenerFocoCompacto(prioridadesTexto = '', esHeldyn = false) {
+  const limpio = prioridadesTexto.split('⚠️ REGLA ESPECIAL')[0].trim();
+  const bloques = limpio.split(/\n\n+/).map(b => b.trim()).filter(Boolean);
+  if (bloques.length === 0) return "Usa /prioridades para definir tu enfoque.";
+  return esHeldyn ? bloques.slice(0, 2).join("\n\n") : bloques[0];
+}
 
 async function enviarResumenMatutino(chatId) {
   try {
@@ -632,20 +744,27 @@ async function enviarResumenMatutino(chatId) {
     if (!userData || !userData.registrado) return;
 
     const agendaHoy = userData.calendar_email 
-      ? await leerCalendarioDia(userData.calendar_email, false)
+      ? await leerCalendarioDia(userData.calendar_email, false, true)
       : "Sin calendario conectado.";
 
-    const prioridadesVisibles = (userData.prioridades_texto || '').split('⚠️ REGLA ESPECIAL')[0].trim();
+    const fechaBonita = new Date().toLocaleDateString("es-PE", {
+      timeZone: "America/Lima",
+      weekday: 'long',
+      day: 'numeric',
+      month: 'short'
+    });
+    const fechaCapitalizada = fechaBonita.charAt(0).toUpperCase() + fechaBonita.slice(1);
+    const focoCompacto = obtenerFocoCompacto(userData.prioridades_texto, Boolean(userData.es_heldyn));
 
     const mensajeManana = 
-      `☀️ <b>AGENDA DEL DÍA</b>\n` +
+      `☀️ <b>MI DÍA — ${fechaCapitalizada}</b>\n` +
       `─────────────────\n\n` +
       `${agendaHoy}\n\n` +
       `─────────────────\n\n` +
-      `🎯 <b>Enfoque Principal:</b>\n\n` +
-      `${prioridadesVisibles}\n\n` +
+      `🎯 <b>Enfoque de hoy:</b>\n\n` +
+      `${focoCompacto}\n\n` +
       `─────────────────\n` +
-      `🎙️ <i>Envía un audio o texto si deseas ajustar o planificar tu día.</i>`;
+      `🎙️ <i>Envía un audio o texto si quieres ajustar tu agenda.</i>`;
 
     await bot.sendMessage(chatId, mensajeManana, { parse_mode: 'HTML' });
     await actualizarMemoria(
@@ -664,14 +783,29 @@ async function enviarQuizzNocturno(chatId) {
     if (!userData || !userData.registrado) return;
 
     const agendaHoy = userData.calendar_email 
-      ? await leerCalendarioDia(userData.calendar_email, false)
+      ? await leerCalendarioDia(userData.calendar_email, false, true)
       : "Sin calendario conectado.";
+
+    let resumenHeldyn = "";
+    if (userData.es_heldyn) {
+      const hoy = obtenerFechaHoyPeru();
+      const diario = (userData.diario && userData.diario.fecha === hoy)
+        ? userData.diario
+        : { kcal_hoy: 0, agua_hoy_ml: 0 };
+      const aguaL = (diario.agua_hoy_ml / 1000).toFixed(2);
+      resumenHeldyn =
+        `\n\n─────────────────\n\n` +
+        `🔥 <b>Balance de hoy:</b>\n` +
+        `• Calorías: <b>${diario.kcal_hoy} / 1,950 kcal</b>\n` +
+        `• Agua: <b>${aguaL} / 3.00 L</b>`;
+    }
 
     await bot.sendMessage(
       chatId,
       `🌙 <b>CIERRE DE JORNADA</b>\n` +
       `─────────────────\n\n` +
-      `${agendaHoy}\n\n` +
+      `${agendaHoy}` +
+      `${resumenHeldyn}\n\n` +
       `─────────────────\n` +
       `🎯 <b>¿Cómo cerraste el día?</b>`,
       {
@@ -698,6 +832,7 @@ bot.onText(/\/probar_quizz/, (msg) => {
   enviarQuizzNocturno(msg.chat.id);
 });
 
+// 6:30 AM — Reporte matutino
 cron.schedule('30 6 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
@@ -707,6 +842,7 @@ cron.schedule('30 6 * * *', async () => {
   }
 }, { timezone: "America/Lima" });
 
+// 9:00 PM — Cierre de jornada
 cron.schedule('0 21 * * *', async () => {
   const usuarios = await getAllUsers();
   for (const u of usuarios) {
@@ -716,6 +852,12 @@ cron.schedule('0 21 * * *', async () => {
   }
 }, { timezone: "America/Lima" });
 
+// 11:55 PM — Cierre y reinicio automático de déficit/agua para Heldyn
+cron.schedule('55 23 * * *', async () => {
+  await evaluarYCerrarDiaHeldyn();
+}, { timezone: "America/Lima" });
+
+// 3:00 AM — Limpieza segura de historiales antiguos (sin borrar cuentas)
 cron.schedule('0 3 * * *', async () => {
   await limpiarUsuariosInactivos();
 }, { timezone: "America/Lima" });

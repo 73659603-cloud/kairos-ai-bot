@@ -1,6 +1,7 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
-const { reglasBase } = require("./prompts");
+const { reglasBase, reglasExtraHeldyn } = require("./prompts");
 const { leerCalendarioDia } = require("./calendar");
+const { obtenerFechaHoyPeru } = require("./firebase");
 
 // Cascada estricta con los 4 modelos gratuitos vigentes
 const MODELOS_CASCADA = [
@@ -9,6 +10,25 @@ const MODELOS_CASCADA = [
   "gemini-3.6-flash",
   "gemini-3.5-flash-lite"
 ];
+
+// Recuerda qué modelo respondió bien hace poco para no perder segundos tropezando con modelos saturados
+let ultimoModeloExitoso = null;
+let timestampModeloExitoso = 0;
+const STICKY_MODEL_TTL_MS = 10 * 60 * 1000;
+
+function obtenerOrdenModelos() {
+  if (
+    ultimoModeloExitoso &&
+    (Date.now() - timestampModeloExitoso < STICKY_MODEL_TTL_MS) &&
+    MODELOS_CASCADA.includes(ultimoModeloExitoso)
+  ) {
+    return [
+      ultimoModeloExitoso,
+      ...MODELOS_CASCADA.filter(m => m !== ultimoModeloExitoso)
+    ];
+  }
+  return MODELOS_CASCADA;
+}
 
 function diagnosticarErrorGemini(error) {
   const msg = (error && error.message) ? error.message : String(error);
@@ -31,6 +51,37 @@ function diagnosticarErrorGemini(error) {
     return `Formato rechazado (Error 400: ${msg.slice(0, 90)})`;
   }
   return `Detalle técnico: ${msg.slice(0, 120)}`;
+}
+
+// Prueba rápida para validar la API Key en el Paso 3 de /start
+async function validarApiKeyGemini(apiKeyUsuario) {
+  if (!apiKeyUsuario || apiKeyUsuario.trim().length < 15) {
+    return { valida: false, error: "La API Key es demasiado corta." };
+  }
+
+  const genAI = new GoogleGenerativeAI(apiKeyUsuario.trim());
+  const modelos = obtenerOrdenModelos();
+
+  for (const nombreModelo of modelos) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: nombreModelo,
+        generationConfig: { maxOutputTokens: 5 }
+      });
+      await model.generateContent("OK");
+      ultimoModeloExitoso = nombreModelo;
+      timestampModeloExitoso = Date.now();
+      return { valida: true };
+    } catch (error) {
+      const causa = diagnosticarErrorGemini(error);
+      if (causa.includes("API Key inválida") || causa.includes("Permiso denegado")) {
+        return { valida: false, error: causa };
+      }
+    }
+  }
+
+  // Si todos dieron 429/503 temporal, dejamos pasar para no bloquear el registro por saturación de Google
+  return { valida: true };
 }
 
 async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
@@ -56,13 +107,14 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     ? textos.join("\n") 
     : "Analiza el archivo multimedia (audio o imagen) adjunto y procede según tus reglas.";
 
+  const esHeldyn = Boolean(userData.es_heldyn);
   const prioridades = userData.prioridades_texto || "No especificadas";
-  const resumenMemoria = userData.resumen_memoria || "Sin resumen previo.";
-  const historial = userData.historial_activo || [];
+  const resumenMemoria = userData.resumen_memoria || "Sin notas activas.";
+  const historial = (userData.historial_activo || []).slice(-6);
   const m = userData.metricas_rendimiento || {};
 
-  // Leemos en tiempo real los eventos de HOY con sus IDs internos para permitir edición y eliminación
-  const eventosHoyCalendar = userData.calendar_email 
+  // Leemos hoy + próximos 2 días desde caché RAM (15 min) con IDs para editar/eliminar
+  const eventosCalendar = userData.calendar_email 
     ? await leerCalendarioDia(userData.calendar_email, true) 
     : "Sin correo de calendario configurado.";
 
@@ -76,25 +128,42 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     ? historial.map(h => `Estudiante: ${h.usuario}\nKAIROS AI: ${h.kairos}`).join("\n---\n")
     : "Inicio de la conversación.";
 
+  // Métricas separadas: General vs. Heldyn
+  let bloqueMetricas =
+    `• Jornadas al 100%: ${m.cumplidos || 0} | Parciales: ${m.parciales || 0} | Fallidas: ${m.fallidos || 0}\n` +
+    `• Bloques de estudio/enfoque completados: ${m.bloques_estudio || 0}\n` +
+    `• Retrocesos registrados: ${m.retrocesos || 0}`;
+
+  if (esHeldyn) {
+    const hoy = obtenerFechaHoyPeru();
+    const diario = (userData.diario && userData.diario.fecha === hoy)
+      ? userData.diario
+      : { kcal_hoy: 0, agua_hoy_ml: 0 };
+
+    bloqueMetricas +=
+      `\n• Ejercicio acumulado: ${m.minutos_ejercicio || 0} min` +
+      `\n• Días déficit logrado: ${m.dias_deficit_ok || 0} | Fallados: ${m.dias_deficit_fallo || 0}` +
+      `\n• Días agua 3L lograda: ${m.dias_agua_ok || 0} | Fallados: ${m.dias_agua_fallo || 0}` +
+      (m.peso_actual ? `\n• Último peso registrado: ${m.peso_actual} kg` : '') +
+      `\n\n=== ESTADO DE HOY EN VIVO (SUMA EXACTA DE FIREBASE) ===\n` +
+      `• Calorías acumuladas hoy: ${diario.kcal_hoy} / 1950 kcal\n` +
+      `• Agua acumulada hoy: ${diario.agua_hoy_ml} / 3000 ml`;
+  }
+
   const promptCompleto = `
 ${reglasBase}
-
+${esHeldyn ? reglasExtraHeldyn : ""}
 === FECHA Y HORA EXACTA ACTUAL (PERÚ) ===
 Hoy es: ${ahoraPeru}
 
-=== AGENDA REAL DE HOY EN SU GOOGLE CALENDAR (CON IDs PARA EDITAR/ELIMINAR) ===
-${eventosHoyCalendar}
+=== AGENDA REAL DE SU GOOGLE CALENDAR (HOY Y PRÓXIMOS 2 DÍAS, CON IDs) ===
+${eventosCalendar}
 
 === PERFIL Y PRIORIDADES DEL ESTUDIANTE (FIREBASE) ===
 ${prioridades}
 
 === MÉTRICAS REALES ACUMULADAS EN FIREBASE (VICTORIAS VS. RETROCESOS) ===
-• Jornadas al 100%: ${m.cumplidos || 0} | Parciales: ${m.parciales || 0} | Fallidas: ${m.fallidos || 0}
-• Bloques de estudio/proyectos completados: ${m.bloques_estudio || 0}
-• Tiempo total de ejercicio acumulado: ${m.minutos_ejercicio || 0} minutos
-• Días cumpliendo hábitos (alimentación/hidratación): ${m.dias_habitos_ok || 0}
-• Retrocesos o tropiezos registrados: ${m.retrocesos || 0}
-${m.peso_actual ? `• Último peso registrado: ${m.peso_actual} kg` : ''}
+${bloqueMetricas}
 
 === BITÁCORA DEL DÍA Y MEMORIA ACTIVA (FIREBASE) ===
 ${resumenMemoria}
@@ -109,8 +178,9 @@ ${mensajeActual}
   const contenidoEnviar = [promptCompleto, ...archivosMultimedia];
   const genAI = new GoogleGenerativeAI(apiKeyUsuario.trim());
   const registroFallos = [];
+  const ordenModelos = obtenerOrdenModelos();
 
-  for (const nombreModelo of MODELOS_CASCADA) {
+  for (const nombreModelo of ordenModelos) {
     try {
       console.log(`🔄 Intentando con modelo: ${nombreModelo}...`);
       const model = genAI.getGenerativeModel({ 
@@ -124,6 +194,8 @@ ${mensajeActual}
       const response = await result.response;
       const textoRespuesta = response.text();
 
+      ultimoModeloExitoso = nombreModelo;
+      timestampModeloExitoso = Date.now();
       console.log(`✅ Respuesta exitosa usando: ${nombreModelo}`);
       return textoRespuesta;
     } catch (error) {
@@ -141,8 +213,8 @@ ${mensajeActual}
     `⚠️ *Diagnóstico del sistema IA:*\n` +
     `Los 4 modelos gratuitos reportaron saturación temporal:\n\n` +
     `${registroFallos.join("\n")}\n\n` +
-    `Por favor, intenta nuevamente en 15 segundos.`
+    `Por favor, intenta nuevamente en 30 segundos.`
   );
 }
 
-module.exports = { procesarConIA };
+module.exports = { procesarConIA, validarApiKeyGemini };

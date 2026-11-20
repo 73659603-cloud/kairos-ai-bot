@@ -16,6 +16,19 @@ if (serviceAccount) {
 const db = admin.firestore();
 const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
 
+// Metas diarias de Heldyn
+const META_KCAL_HELDYN = 1950;
+const META_AGUA_ML_HELDYN = 3000;
+
+function obtenerFechaHoyPeru() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+}
+
 // Guardar o actualizar datos de un usuario (actualiza siempre su última actividad)
 async function saveUser(userId, data) {
   try {
@@ -46,7 +59,19 @@ async function getUser(userId) {
   }
 }
 
-// Guardar mensajes en la memoria de Firebase y comprimir cada 7 días
+// Buscar si ya existe un usuario con Modo Heldyn activo (para proteger el comando /heldyn)
+async function obtenerUsuarioHeldyn() {
+  try {
+    const snapshot = await db.collection('usuarios').where('es_heldyn', '==', true).limit(1).get();
+    if (snapshot.empty) return null;
+    return snapshot.docs[0].data();
+  } catch (error) {
+    console.error("Error buscando usuario Heldyn:", error);
+    return null;
+  }
+}
+
+// Guardar mensajes en la memoria de Firebase (máximo 6 turnos para ahorrar tokens)
 async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResumenImportante = null) {
   try {
     const userData = await getUser(userId);
@@ -55,26 +80,31 @@ async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResu
     const ahora = Date.now();
     let inicioSemana = userData.inicio_semana || ahora;
     let historial = userData.historial_activo || [];
-    let resumen = userData.resumen_memoria || "Sin resumen previo.";
+    let resumen = userData.resumen_memoria || "Sin notas activas.";
 
     if (nuevoResumenImportante) {
       resumen = nuevoResumenImportante;
     }
 
-    // Si ya pasaron 7 días, limpiamos el historial largo y reiniciamos el contador semanal correctamente
+    // Si ya pasaron 7 días, limpiamos el historial largo y reiniciamos el contador semanal
     if (ahora - inicioSemana >= SIETE_DIAS_MS) {
       historial = [];
       inicioSemana = ahora;
     }
 
+    // Recortamos respuestas muy largas del bot en el historial para ahorrar tokens en la capa gratuita
+    const respuestaCompacta = respuestaBot && respuestaBot.length > 400
+      ? respuestaBot.slice(0, 400) + "..."
+      : respuestaBot;
+
     historial.push({
       usuario: mensajeUsuario,
-      kairos: respuestaBot,
+      kairos: respuestaCompacta,
       fecha: new Date().toISOString()
     });
 
-    if (historial.length > 10) {
-      historial = historial.slice(-10);
+    if (historial.length > 6) {
+      historial = historial.slice(-6);
     }
 
     await saveUser(userId, {
@@ -100,26 +130,31 @@ async function getAllUsers() {
   }
 }
 
-// Eliminar automáticamente de Firebase a los usuarios que lleven 7 días inactivos
+// Limpieza SEGURA: tras 7 días de inactividad solo vacía el historial antiguo, NUNCA borra la cuenta ni métricas
 async function limpiarUsuariosInactivos() {
   try {
     const ahora = Date.now();
     const snapshot = await db.collection('usuarios').get();
-    let eliminados = 0;
+    let limpiados = 0;
 
     for (const doc of snapshot.docs) {
       const data = doc.data();
       const ultimaVez = data.ultima_actividad || data.inicio_semana || 0;
-      if (ultimaVez > 0 && (ahora - ultimaVez >= SIETE_DIAS_MS)) {
-        await doc.ref.delete();
-        eliminados++;
+      const tieneHistorial = Array.isArray(data.historial_activo) && data.historial_activo.length > 0;
+
+      if (ultimaVez > 0 && (ahora - ultimaVez >= SIETE_DIAS_MS) && tieneHistorial) {
+        await doc.ref.set({
+          historial_activo: [],
+          eventos_pendientes: null
+        }, { merge: true });
+        limpiados++;
       }
     }
-    if (eliminados > 0) {
-      console.log(`🧹 Limpieza Firebase: ${eliminados} usuario(s) inactivo(s) por 7 días eliminado(s).`);
+    if (limpiados > 0) {
+      console.log(`🧹 Limpieza segura Firebase: historial vaciado en ${limpiados} cuenta(s) inactiva(s) por 7 días.`);
     }
   } catch (error) {
-    console.error("Error limpiando usuarios inactivos:", error);
+    console.error("Error limpiando historiales inactivos:", error);
   }
 }
 
@@ -133,10 +168,80 @@ function obtenerMetricasBase(actual = {}) {
     bloques_estudio: actual.bloques_estudio || 0,
     minutos_ejercicio: actual.minutos_ejercicio || 0,
     dias_habitos_ok: actual.dias_habitos_ok || 0,
+    dias_deficit_ok: actual.dias_deficit_ok || 0,
+    dias_deficit_fallo: actual.dias_deficit_fallo || 0,
+    dias_agua_ok: actual.dias_agua_ok || 0,
+    dias_agua_fallo: actual.dias_agua_fallo || 0,
     retrocesos: actual.retrocesos || 0,
     peso_actual: actual.peso_actual || null,
     ultima_actualizacion: new Date().toISOString()
   };
+}
+
+// Estructura del contador temporal de HOY (solo para Heldyn)
+function obtenerDiarioBase(actual = {}) {
+  const hoy = obtenerFechaHoyPeru();
+  if (!actual || actual.fecha !== hoy) {
+    return {
+      fecha: hoy,
+      kcal_hoy: 0,
+      agua_hoy_ml: 0,
+      evaluado: false
+    };
+  }
+  return {
+    fecha: actual.fecha,
+    kcal_hoy: actual.kcal_hoy || 0,
+    agua_hoy_ml: actual.agua_hoy_ml || 0,
+    evaluado: Boolean(actual.evaluado)
+  };
+}
+
+// Aplica el cierre matemático del día anterior si cambió la fecha y aún no se evaluó
+function aplicarEvaluacionDiariaSiPendiente(metricas, diarioPrevio) {
+  if (!diarioPrevio || diarioPrevio.evaluado) return;
+  const kcal = Number(diarioPrevio.kcal_hoy) || 0;
+  const agua = Number(diarioPrevio.agua_hoy_ml) || 0;
+
+  if (kcal > 0) {
+    if (kcal <= META_KCAL_HELDYN) metricas.dias_deficit_ok += 1;
+    else metricas.dias_deficit_fallo += 1;
+  }
+  if (agua > 0) {
+    if (agua >= META_AGUA_ML_HELDYN) metricas.dias_agua_ok += 1;
+    else metricas.dias_agua_fallo += 1;
+  }
+}
+
+// Cierre nocturno automático (11:55 PM) para Heldyn: evalúa déficit y agua de hoy y deja todo en 0 para mañana
+async function evaluarYCerrarDiaHeldyn() {
+  try {
+    const snapshot = await db.collection('usuarios').where('es_heldyn', '==', true).get();
+    const hoy = obtenerFechaHoyPeru();
+
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      const diario = data.diario;
+      if (!diario || diario.evaluado) continue;
+
+      const metricas = obtenerMetricasBase(data.metricas_rendimiento);
+      aplicarEvaluacionDiariaSiPendiente(metricas, diario);
+
+      await doc.ref.set({
+        metricas_rendimiento: metricas,
+        diario: {
+          fecha: hoy,
+          kcal_hoy: 0,
+          agua_hoy_ml: 0,
+          evaluado: true
+        }
+      }, { merge: true });
+
+      console.log(`🌙 Cierre automático Heldyn (${doc.id}): déficit y agua evaluados y reiniciados.`);
+    }
+  } catch (error) {
+    console.error("Error en cierre diario Heldyn:", error);
+  }
 }
 
 // Actualizar el contador de rendimiento en Firebase (Check-in nocturno)
@@ -163,13 +268,23 @@ async function registrarLogro(userId, estadoCumplimiento) {
   }
 }
 
-// Registrar avances específicos (estudio, minutos de ejercicio, hábitos, peso) o retrocesos reportados a la IA
+// Registrar avances específicos, retrocesos y (para Heldyn) suma matemática exacta de calorías y agua
 async function registrarProgresoDetallado(userId, datos = {}) {
   try {
     const userData = await getUser(userId);
     if (!userData) return null;
 
     const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
+    const hoy = obtenerFechaHoyPeru();
+
+    // Si es Heldyn y cambió de día sin pasar por el cron de las 11:55 PM, cerramos el día previo primero
+    let diario = userData.diario;
+    if (userData.es_heldyn) {
+      if (diario && diario.fecha !== hoy && !diario.evaluado) {
+        aplicarEvaluacionDiariaSiPendiente(metricas, diario);
+      }
+      diario = obtenerDiarioBase(diario);
+    }
 
     if (Number(datos.bloques_estudio) > 0) {
       metricas.bloques_estudio += Number(datos.bloques_estudio);
@@ -187,7 +302,21 @@ async function registrarProgresoDetallado(userId, datos = {}) {
       metricas.peso_actual = Number(datos.peso);
     }
 
-    await saveUser(userId, { metricas_rendimiento: metricas });
+    const payloadGuardar = { metricas_rendimiento: metricas };
+
+    if (userData.es_heldyn) {
+      if (Number(datos.kcal_sumar) > 0) {
+        diario.kcal_hoy += Math.round(Number(datos.kcal_sumar));
+        diario.evaluado = false;
+      }
+      if (Number(datos.agua_ml_sumar) > 0) {
+        diario.agua_hoy_ml += Math.round(Number(datos.agua_ml_sumar));
+        diario.evaluado = false;
+      }
+      payloadGuardar.diario = diario;
+    }
+
+    await saveUser(userId, payloadGuardar);
     return metricas;
   } catch (error) {
     console.error("Error registrando progreso detallado:", error);
@@ -203,5 +332,8 @@ module.exports = {
   getAllUsers, 
   registrarLogro, 
   registrarProgresoDetallado,
-  limpiarUsuariosInactivos 
+  limpiarUsuariosInactivos,
+  evaluarYCerrarDiaHeldyn,
+  obtenerUsuarioHeldyn,
+  obtenerFechaHoyPeru
 };
