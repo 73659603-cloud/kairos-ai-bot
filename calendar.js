@@ -4,9 +4,12 @@ const serviceAccount = process.env.FIREBASE_CREDENTIALS
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
   : null;
 
-// Caché en RAM aprovechando que Railway mantiene el servidor encendido (15 minutos)
+// Caché en RAM aprovechando que Railway mantiene el servidor encendido (30 minutos)
 const cacheCalendario = new Map();
-const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 60 * 1000;
+
+// Cliente JWT reutilizable en RAM (Singleton) para ahorrar latencia en cada operación
+let clienteCalendarSingleton = null;
 
 const COLORES_CALENDAR = {
   'lavanda': '1',
@@ -66,6 +69,8 @@ function normalizarFechaPeru(fechaStr) {
 
 function obtenerClienteCalendar() {
   if (!serviceAccount) return null;
+  if (clienteCalendarSingleton) return clienteCalendarSingleton;
+
   const privateKey = serviceAccount.private_key 
     ? serviceAccount.private_key.replace(/\\n/g, '\n') 
     : null;
@@ -76,10 +81,11 @@ function obtenerClienteCalendar() {
     privateKey,
     ['https://www.googleapis.com/auth/calendar']
   );
-  return google.calendar({ version: 'v3', auth });
+  clienteCalendarSingleton = google.calendar({ version: 'v3', auth });
+  return clienteCalendarSingleton;
 }
 
-// Limpia la caché en RAM de un correo cuando se crea, edita o elimina un evento
+// Limpia la caché en RAM de un correo al instante cuando se crea, edita o elimina un evento
 function invalidarCacheCalendar(correoUsuario) {
   if (!correoUsuario) return;
   const prefijo = correoUsuario.trim().toLowerCase();
@@ -221,7 +227,7 @@ async function agendarEvento(correoUsuario, datosEvento) {
   }
 }
 
-// Lee el calendario con caché en RAM (15 min):
+// Lee el calendario con caché en RAM (30 min):
 // - incluirIds = true (para la IA): lee HOY + próximos 2 días en formato compacto para ahorrar tokens
 // - incluirIds = false (para Telegram): lee HOY organizado por Mañana / Tarde / Noche
 async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefresco = false) {

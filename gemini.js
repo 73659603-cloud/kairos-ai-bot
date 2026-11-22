@@ -108,12 +108,14 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     : "Analiza el archivo multimedia (audio o imagen) adjunto y procede según tus reglas.";
 
   const esHeldyn = Boolean(userData.es_heldyn);
-  const prioridades = userData.prioridades_texto || "No especificadas";
+  const prioridades = (userData.prioridades_texto && userData.prioridades_texto.trim())
+    ? userData.prioridades_texto
+    : "No especificadas (el usuario omitió el paso opcional de prioridades; no lo obligues a configurarlas, entiende directamente qué eventos quiere crear, editar o borrar y organízalo según su Google Calendar).";
   const resumenMemoria = userData.resumen_memoria || "Sin notas activas.";
   const historial = (userData.historial_activo || []).slice(-6);
   const m = userData.metricas_rendimiento || {};
 
-  // Leemos hoy + próximos 2 días desde caché RAM (15 min) con IDs para editar/eliminar
+  // Leemos hoy + próximos 2 días desde caché RAM (30 min) con IDs para editar/eliminar
   const eventosCalendar = userData.calendar_email 
     ? await leerCalendarioDia(userData.calendar_email, true) 
     : "Sin correo de calendario configurado.";
@@ -138,16 +140,18 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     const hoy = obtenerFechaHoyPeru();
     const diario = (userData.diario && userData.diario.fecha === hoy)
       ? userData.diario
-      : { kcal_hoy: 0, agua_hoy_ml: 0 };
+      : { kcal_hoy: 0, proteina_hoy_g: 0, agua_hoy_ml: 0 };
 
     bloqueMetricas +=
       `\n• Ejercicio acumulado: ${m.minutos_ejercicio || 0} min` +
-      `\n• Días déficit logrado: ${m.dias_deficit_ok || 0} | Fallados: ${m.dias_deficit_fallo || 0}` +
+      `\n• Días déficit (<=1800 kcal) logrado: ${m.dias_deficit_ok || 0} | Fallados: ${m.dias_deficit_fallo || 0}` +
+      `\n• Días proteína (>=130g) lograda: ${m.dias_proteina_ok || 0} | Fallados: ${m.dias_proteina_fallo || 0}` +
       `\n• Días agua 3L lograda: ${m.dias_agua_ok || 0} | Fallados: ${m.dias_agua_fallo || 0}` +
       (m.peso_actual ? `\n• Último peso registrado: ${m.peso_actual} kg` : '') +
       `\n\n=== ESTADO DE HOY EN VIVO (SUMA EXACTA DE FIREBASE) ===\n` +
-      `• Calorías acumuladas hoy: ${diario.kcal_hoy} / 1950 kcal\n` +
-      `• Agua acumulada hoy: ${diario.agua_hoy_ml} / 3000 ml`;
+      `• Calorías acumuladas hoy: ${diario.kcal_hoy || 0} / 1800 kcal\n` +
+      `• Proteína acumulada hoy: ${diario.proteina_hoy_g || 0} / 130 g\n` +
+      `• Agua acumulada hoy: ${diario.agua_hoy_ml || 0} / 3000 ml`;
   }
 
   const promptCompleto = `

@@ -17,7 +17,8 @@ const db = admin.firestore();
 const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Metas diarias de Heldyn
-const META_KCAL_HELDYN = 1950;
+const META_KCAL_HELDYN = 1800;
+const META_PROTEINA_G_HELDYN = 130;
 const META_AGUA_ML_HELDYN = 3000;
 
 function obtenerFechaHoyPeru() {
@@ -170,6 +171,8 @@ function obtenerMetricasBase(actual = {}) {
     dias_habitos_ok: actual.dias_habitos_ok || 0,
     dias_deficit_ok: actual.dias_deficit_ok || 0,
     dias_deficit_fallo: actual.dias_deficit_fallo || 0,
+    dias_proteina_ok: actual.dias_proteina_ok || 0,
+    dias_proteina_fallo: actual.dias_proteina_fallo || 0,
     dias_agua_ok: actual.dias_agua_ok || 0,
     dias_agua_fallo: actual.dias_agua_fallo || 0,
     retrocesos: actual.retrocesos || 0,
@@ -185,6 +188,7 @@ function obtenerDiarioBase(actual = {}) {
     return {
       fecha: hoy,
       kcal_hoy: 0,
+      proteina_hoy_g: 0,
       agua_hoy_ml: 0,
       evaluado: false
     };
@@ -192,6 +196,7 @@ function obtenerDiarioBase(actual = {}) {
   return {
     fecha: actual.fecha,
     kcal_hoy: actual.kcal_hoy || 0,
+    proteina_hoy_g: actual.proteina_hoy_g || 0,
     agua_hoy_ml: actual.agua_hoy_ml || 0,
     evaluado: Boolean(actual.evaluado)
   };
@@ -201,11 +206,16 @@ function obtenerDiarioBase(actual = {}) {
 function aplicarEvaluacionDiariaSiPendiente(metricas, diarioPrevio) {
   if (!diarioPrevio || diarioPrevio.evaluado) return;
   const kcal = Number(diarioPrevio.kcal_hoy) || 0;
+  const proteina = Number(diarioPrevio.proteina_hoy_g) || 0;
   const agua = Number(diarioPrevio.agua_hoy_ml) || 0;
 
   if (kcal > 0) {
     if (kcal <= META_KCAL_HELDYN) metricas.dias_deficit_ok += 1;
     else metricas.dias_deficit_fallo += 1;
+  }
+  if (proteina > 0) {
+    if (proteina >= META_PROTEINA_G_HELDYN) metricas.dias_proteina_ok += 1;
+    else metricas.dias_proteina_fallo += 1;
   }
   if (agua > 0) {
     if (agua >= META_AGUA_ML_HELDYN) metricas.dias_agua_ok += 1;
@@ -213,7 +223,7 @@ function aplicarEvaluacionDiariaSiPendiente(metricas, diarioPrevio) {
   }
 }
 
-// Cierre nocturno automático (11:55 PM) para Heldyn: evalúa déficit y agua de hoy y deja todo en 0 para mañana
+// Cierre nocturno automático (11:55 PM) para Heldyn: evalúa déficit, proteína y agua de hoy y deja todo en 0 para mañana
 async function evaluarYCerrarDiaHeldyn() {
   try {
     const snapshot = await db.collection('usuarios').where('es_heldyn', '==', true).get();
@@ -232,12 +242,13 @@ async function evaluarYCerrarDiaHeldyn() {
         diario: {
           fecha: hoy,
           kcal_hoy: 0,
+          proteina_hoy_g: 0,
           agua_hoy_ml: 0,
           evaluado: true
         }
       }, { merge: true });
 
-      console.log(`🌙 Cierre automático Heldyn (${doc.id}): déficit y agua evaluados y reiniciados.`);
+      console.log(`🌙 Cierre automático Heldyn (${doc.id}): déficit, proteína y agua evaluados y reiniciados.`);
     }
   } catch (error) {
     console.error("Error en cierre diario Heldyn:", error);
@@ -268,7 +279,7 @@ async function registrarLogro(userId, estadoCumplimiento) {
   }
 }
 
-// Registrar avances específicos, retrocesos y (para Heldyn) suma matemática exacta de calorías y agua
+// Registrar avances específicos, retrocesos y (para Heldyn) suma matemática exacta de calorías, proteína y agua
 async function registrarProgresoDetallado(userId, datos = {}) {
   try {
     const userData = await getUser(userId);
@@ -307,6 +318,11 @@ async function registrarProgresoDetallado(userId, datos = {}) {
     if (userData.es_heldyn) {
       if (Number(datos.kcal_sumar) > 0) {
         diario.kcal_hoy += Math.round(Number(datos.kcal_sumar));
+        diario.evaluado = false;
+      }
+      const proteinaAgregar = Number(datos.proteina_sumar || datos.proteina_g_sumar);
+      if (proteinaAgregar > 0) {
+        diario.proteina_hoy_g += Math.round(proteinaAgregar);
         diario.evaluado = false;
       }
       if (Number(datos.agua_ml_sumar) > 0) {
