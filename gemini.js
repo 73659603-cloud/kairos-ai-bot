@@ -53,35 +53,30 @@ function diagnosticarErrorGemini(error) {
   return `Detalle técnico: ${msg.slice(0, 120)}`;
 }
 
-// Prueba rápida para validar la API Key en el Paso 3 de /start
+// Prueba rápida para validar la API Key en el Paso 3 de /start (usa solo el modelo ligero para responder al instante)
 async function validarApiKeyGemini(apiKeyUsuario) {
   if (!apiKeyUsuario || apiKeyUsuario.trim().length < 15) {
     return { valida: false, error: "La API Key es demasiado corta." };
   }
 
   const genAI = new GoogleGenerativeAI(apiKeyUsuario.trim());
-  const modelos = obtenerOrdenModelos();
+  const modeloRapido = "gemini-3.5-flash-lite";
 
-  for (const nombreModelo of modelos) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: nombreModelo,
-        generationConfig: { maxOutputTokens: 5 }
-      });
-      await model.generateContent("OK");
-      ultimoModeloExitoso = nombreModelo;
-      timestampModeloExitoso = Date.now();
-      return { valida: true };
-    } catch (error) {
-      const causa = diagnosticarErrorGemini(error);
-      if (causa.includes("API Key inválida") || causa.includes("Permiso denegado")) {
-        return { valida: false, error: causa };
-      }
+  try {
+    const model = genAI.getGenerativeModel({
+      model: modeloRapido,
+      generationConfig: { maxOutputTokens: 5 }
+    });
+    await model.generateContent("OK");
+    return { valida: true };
+  } catch (error) {
+    const causa = diagnosticarErrorGemini(error);
+    if (causa.includes("API Key inválida") || causa.includes("Permiso denegado")) {
+      return { valida: false, error: causa };
     }
+    // Si dio 429/503 temporal, dejamos pasar para no bloquear el registro por saturación de Google
+    return { valida: true };
   }
-
-  // Si todos dieron 429/503 temporal, dejamos pasar para no bloquear el registro por saturación de Google
-  return { valida: true };
 }
 
 async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {

@@ -96,21 +96,29 @@ function invalidarCacheCalendar(correoUsuario) {
   }
 }
 
-// Verifica si el correo compartió correctamente su Google Calendar al bot
+// Verifica si el correo compartió correctamente su Google Calendar al bot (con 1 reintento automático)
 async function validarPermisoCalendar(correoUsuario) {
-  try {
-    const calendar = obtenerClienteCalendar();
-    if (!calendar) return { valido: false, error: "Sin credenciales de servicio." };
+  const calendar = obtenerClienteCalendar();
+  if (!calendar) return { valido: false, error: "Sin credenciales de servicio." };
 
-    await calendar.events.list({
-      calendarId: correoUsuario.trim(),
-      maxResults: 1,
-      timeZone: 'America/Lima'
-    });
-    return { valido: true };
-  } catch (error) {
-    return { valido: false, error: error.message };
+  let ultimoError = "";
+  for (let intento = 1; intento <= 2; intento++) {
+    try {
+      await calendar.events.list({
+        calendarId: correoUsuario.trim(),
+        maxResults: 1,
+        timeZone: 'America/Lima'
+      });
+      return { valido: true };
+    } catch (error) {
+      ultimoError = error.message;
+      console.error(`⚠️ Error validando Calendar (${correoUsuario.trim()}) [intento ${intento}/2]:`, error.message);
+      if (intento === 1) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+    }
   }
+  return { valido: false, error: ultimoError };
 }
 
 // Busca el ID de un evento por su título y fecha si la IA no tenía el ID exacto a la mano

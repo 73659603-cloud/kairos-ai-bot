@@ -388,6 +388,11 @@ function desactivarModoPausa(bot, chatId) {
 async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
   const chatId = msg.chat.id;
 
+  // Feedback inmediato al recibir audio, foto o texto en modo normal
+  if (!modoPausa.get(chatId) || esInstantaneo) {
+    bot.sendChatAction(chatId, 'typing').catch(() => {});
+  }
+
   if (!bufferMensajes.has(chatId)) {
     bufferMensajes.set(chatId, []);
   }

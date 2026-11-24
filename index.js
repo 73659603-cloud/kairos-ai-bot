@@ -340,8 +340,10 @@ function iniciarFlujoRegistro(chatId) {
   
   bot.sendMessage(
     chatId, 
-    "⚡ <b>KAIROS AI — Configuración</b>\n─────────────────\n\n" +
-    "<b>PASO 1 de 3:</b> Ingresa tu correo de <b>Google Calendar</b>:", 
+    "⚡ <b>Bienvenido a KAIROS AI</b>\n─────────────────\n\n" +
+    "Tu asistente por voz, texto e imagen para gestionar tu Google Calendar y tus metas.\n" +
+    "Configúralo en <b>3 pasos rápidos (1 min)</b>.\n\n" +
+    "<b>Paso 1/3:</b> Escribe tu correo de <b>Google Calendar</b>:", 
     { parse_mode: 'HTML' }
   );
 }
@@ -382,6 +384,18 @@ bot.on('callback_query', async (query) => {
   if (data === 'REINICIAR_CUENTA_CERO') {
     await bot.answerCallbackQuery(query.id);
     iniciarFlujoRegistro(chatId);
+    return;
+  }
+
+  if (data === 'ABRIR_PROGRESO') {
+    await bot.answerCallbackQuery(query.id);
+    enviarTableroProgreso(chatId);
+    return;
+  }
+
+  if (data === 'ACTIVAR_PAUSA_RAPIDA') {
+    await bot.answerCallbackQuery(query.id, { text: "Modo pausa activado" });
+    activarModoPausa(bot, chatId);
     return;
   }
 
@@ -467,6 +481,12 @@ bot.on('callback_query', async (query) => {
       return bot.sendMessage(chatId, "⚠️ Esta propuesta ya fue procesada.");
     }
 
+    // Limpia los botones del mensaje de propuesta para evitar clics duplicados luego
+    bot.editMessageReplyMarkup(
+      { inline_keyboard: [] },
+      { chat_id: chatId, message_id: query.message.message_id }
+    ).catch(() => {});
+
     const listaEventos = Array.isArray(pendientes) ? pendientes : [pendientes];
     bot.sendChatAction(chatId, 'typing').catch(() => {});
 
@@ -510,6 +530,10 @@ bot.on('callback_query', async (query) => {
     eventosPendientes.delete(chatId);
     saveUser(chatId, { eventos_pendientes: null }).catch(() => {});
     await bot.answerCallbackQuery(query.id, { text: "Cancelado" });
+    bot.editMessageReplyMarkup(
+      { inline_keyboard: [] },
+      { chat_id: chatId, message_id: query.message.message_id }
+    ).catch(() => {});
     await bot.sendMessage(chatId, "❌ Propuesta descartada.");
     return;
   }
@@ -519,25 +543,12 @@ bot.on('callback_query', async (query) => {
     const userData = await getUser(chatId);
     const correo = userData && userData.calendar_email;
 
+    let cabeceraEstado = "✅ <b>Google Calendar conectado.</b>\n\n";
     if (correo) {
       const check = await validarPermisoCalendar(correo);
       if (!check.valido) {
-        return bot.sendMessage(
-          chatId,
-          "⚠️ <b>Aún no detecto permiso en tu Calendar</b>\n─────────────────\n\n" +
-          `Verifica que agregaste este correo con permiso de edición:\n<code>${BOT_SERVICE_EMAIL}</code>\n\n` +
-          `Correo ingresado: <b>${correo}</b>\n\n` +
-          "Cuando lo compartas, vuelve a tocar el botón:",
-          {
-            parse_mode: 'HTML',
-            reply_markup: {
-              inline_keyboard: [
-                [{ text: "✅ Reintentar verificación", callback_data: "CALENDAR_COMPARTIDO" }],
-                [{ text: "✏️ Cambiar mi correo", callback_data: "REINICIAR_CUENTA_CERO" }]
-              ]
-            }
-          }
-        );
+        cabeceraEstado =
+          "⚠️ <i>Aún no detecto el permiso (Google a veces demora 1 minuto en activarlo). Sigamos con el último paso y lo probamos al agendar tu primer evento.</i>\n\n";
       }
     }
 
@@ -546,12 +557,17 @@ bot.on('callback_query', async (query) => {
 
     await bot.sendMessage(
       chatId,
-      "✅ <b>Google Calendar conectado.</b>\n\n" +
-      "🔑 <b>PASO 3 de 3: API Key de Gemini</b>\n─────────────────\n\n" +
-      "Genera tu clave en Google AI Studio y pégala aquí.\n\n" +
-      `🎥 <b>Video tutorial:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
-      "👇 <b>Pega tu API Key:</b>",
-      { parse_mode: 'HTML' }
+      `${cabeceraEstado}` +
+      "🔑 <b>Paso 3/3: API Key de Gemini</b>\n─────────────────\n\n" +
+      "Crea tu clave gratis en Google AI Studio y pégala aquí:",
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🎥 Ver tutorial (30s)", url: LINK_TUTORIAL_GEMINI }]
+          ]
+        }
+      }
     );
     return;
   }
@@ -692,17 +708,16 @@ bot.on('message', async (msg) => {
     
     bot.sendMessage(
       chatId, 
-      "📅 <b>PASO 2 de 3: Permiso en Calendar</b>\n─────────────────\n\n" +
-      "1️⃣ Copia este correo:\n" +
+      "📅 <b>Paso 2/3: Comparte tu Calendar</b>\n─────────────────\n\n" +
+      "1️⃣ Toca para copiar este correo:\n" +
       `<code>${BOT_SERVICE_EMAIL}</code>\n\n` +
-      "2️⃣ En Google Calendar ve a <b>Configuración &gt; Compartido con</b> y agrégalo.\n\n" +
-      "3️⃣ Elige el permiso:\n" +
-      "🔘 <b>Realizar cambios y consultar todos los detalles</b>\n\n" +
-      `🎥 <b>Video tutorial:</b>\n${LINK_TUTORIAL_CALENDAR}`,
+      "2️⃣ En Google Calendar ve a <b>Configuración &gt; Compartido con</b> y agrégalo con permiso de <b>Realizar cambios</b>.\n\n" +
+      "3️⃣ Al terminar, toca el botón de abajo:",
       {
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
+            [{ text: "🎥 Ver tutorial (30s)", url: LINK_TUTORIAL_CALENDAR }],
             [{ text: "✅ Ya compartí mi Calendar", callback_data: "CALENDAR_COMPARTIDO" }]
           ]
         }
@@ -712,20 +727,19 @@ bot.on('message', async (msg) => {
   }
 
   if (estadoActual === 'CONFIRMAR_CALENDAR' && texto) {
-    estadoRegistro.set(chatId, 'ESPERANDO_API_KEY');
     bot.sendMessage(
       chatId,
-      "🔑 <b>PASO 3 de 3: API Key de Gemini</b>\n─────────────────\n\n" +
-      `🎥 <b>Video tutorial:</b>\n${LINK_TUTORIAL_GEMINI}\n\n` +
-      "👇 <b>Pega tu API Key:</b>",
+      "👇 Toca el botón <b>✅ Ya compartí mi Calendar</b> de arriba para continuar al último paso.",
       { parse_mode: 'HTML' }
     );
     return;
   }
 
   if (estadoActual === 'ESPERANDO_API_KEY' && texto) {
-    bot.sendChatAction(chatId, 'typing').catch(() => {});
+    const msgEspera = await bot.sendMessage(chatId, "⏳ Verificando tu API Key...");
     const validacion = await validarApiKeyGemini(texto.trim());
+    bot.deleteMessage(chatId, msgEspera.message_id).catch(() => {});
+
     if (!validacion.valida) {
       return bot.sendMessage(
         chatId,
@@ -747,9 +761,11 @@ bot.on('message', async (msg) => {
     
     await bot.sendMessage(
       chatId,
-      "✅ <b>¡Configuración lista! (3 de 3)</b>\n─────────────────\n\n" +
-      "Tu Google Calendar y tu IA ya están activos. Ya puedes escribirme o mandarme un audio para crear, editar o borrar eventos.\n\n" +
-      "🎯 <b>Paso 4 (Opcional):</b> Si quieres darle contexto con tus prioridades o Matriz de Eisenhower, configúralo abajo. Si no, sáltalo y empieza ahora:",
+      "✅ <b>¡Configuración lista! (3/3)</b>\n─────────────────\n\n" +
+      "Ya puedes escribirme o mandarme un audio para crear, editar o borrar eventos.\n\n" +
+      "💡 <b>Pruébalo ahora:</b> escribe o envía un audio diciendo:\n" +
+      "<i>\"Agenda estudiar mañana de 4pm a 6pm\"</i>\n\n" +
+      "🎯 <b>Opcional:</b> Si quieres darme más contexto con tus metas, configura tus prioridades abajo:",
       {
         parse_mode: 'HTML',
         reply_markup: {
@@ -839,7 +855,17 @@ async function enviarResumenMatutino(chatId) {
       `─────────────────\n` +
       `🎙️ <i>Envía un audio o texto si quieres ajustar tu agenda.</i>`;
 
-    await bot.sendMessage(chatId, mensajeManana, { parse_mode: 'HTML' });
+    await bot.sendMessage(chatId, mensajeManana, {
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "📊 Ver Progreso", callback_data: "ABRIR_PROGRESO" },
+            { text: "⏸️ Modo Pausa", callback_data: "ACTIVAR_PAUSA_RAPIDA" }
+          ]
+        ]
+      }
+    });
     await actualizarMemoria(
       chatId,
       "[Reporte Matutino]",
