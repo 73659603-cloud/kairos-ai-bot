@@ -711,7 +711,7 @@ bot.on('message', async (msg) => {
       "📅 <b>Paso 2/3: Comparte tu Calendar</b>\n─────────────────\n\n" +
       "1️⃣ Toca para copiar este correo:\n" +
       `<code>${BOT_SERVICE_EMAIL}</code>\n\n` +
-      "2️⃣ En Google Calendar ve a <b>Configuración &gt; Compartido con</b> y agrégalo con permiso de <b>Realizar cambios</b>.\n\n" +
+      "2️⃣ En Google Calendar ve a <b>Configuración &gt; Compartido con</b> y agrégalo con permiso de <b>Realizar cambios y consultar todos los detalles del evento</b>.\n\n" +
       "3️⃣ Al terminar, toca el botón de abajo:",
       {
         parse_mode: 'HTML',
