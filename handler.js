@@ -7,6 +7,7 @@ const temporizadores = new Map();
 const eventosPendientes = new Map();
 const modoPausa = new Map();
 const procesandoIA = new Map();
+const solicitudesCanceladas = new Map();
 
 async function descargarMultimediaTelegram(bot, fileId, mimeType, caption = "") {
   try {
@@ -130,12 +131,11 @@ async function enviarMensajeSeguro(bot, chatId, texto, opcionesExtras = {}) {
 }
 
 async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
-  // Candado anti-colisión: evita doble procesamiento simultáneo o pérdida de mensajes
   if (procesandoIA.get(chatId)) {
     if (esManual) {
       return bot.sendMessage(
         chatId,
-        "⏳ <i>Sigo procesando tu mensaje anterior. Espera unos segundos.</i>",
+        "⏳ <i>Sigo procesando tu mensaje anterior. Si quieres detenerlo, usa /cancelar.</i>",
         { parse_mode: 'HTML' }
       );
     }
@@ -162,14 +162,15 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
     return bot.sendMessage(chatId, "No hay mensajes pendientes en cola.");
   }
 
-  procesandoIA.set(chatId, true);
+  const tokenEjecucion = Date.now();
+  procesandoIA.set(chatId, tokenEjecucion);
+  solicitudesCanceladas.delete(chatId);
 
   try {
     const textosParaMemoria = itemsJuntos
       .map(i => (typeof i === "string" ? i : i.contenido || i.caption || "[Audio/Imagen]"))
       .join("\n");
 
-    // Indicador nativo "escribiendo..." en lugar de enviar/borrar mensaje extra
     bot.sendChatAction(chatId, 'typing').catch(() => {});
     const intervaloTyping = setInterval(() => {
       bot.sendChatAction(chatId, 'typing').catch(() => {});
@@ -181,6 +182,12 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       respuesta = await procesarConIA(apiKey, itemsJuntos, userData);
     } finally {
       clearInterval(intervaloTyping);
+    }
+
+    // Si el usuario ejecutó /cancelar mientras la IA respondía, descartamos la respuesta
+    if (solicitudesCanceladas.get(chatId) === tokenEjecucion) {
+      solicitudesCanceladas.delete(chatId);
+      return;
     }
 
     if (respuesta.startsWith("⚠️ *Diagnóstico del sistema IA:*")) {
@@ -210,7 +217,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       respuesta = respuesta.replace(matchMemoria[0], "").trim();
     }
 
-    // 2. Extraer métricas [PROGRESO_JSON:{...}] (se guardará en paralelo tras enviar la respuesta)
+    // 2. Extraer métricas [PROGRESO_JSON:{...}]
     let datosProgGuardar = null;
     const matchProgreso = respuesta.match(/\[PROGRESO_JSON:(\{[\s\S]*?\})\]/i);
     if (matchProgreso) {
@@ -245,7 +252,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
     let opcionesPropuesta = {};
     if (listaEventos.length > 0 && accionCal === 'PROPONER') {
       eventosPendientes.set(chatId, listaEventos);
-      // Respaldo en Firebase para que los botones no mueran si Railway reinicia
+      // Respaldo en Firebase para que los botones no mueran si Oracle reinicia
       saveUser(chatId, { eventos_pendientes: listaEventos }).catch(() => {});
 
       const textoBotonConfirmar = listaEventos.length > 1 
@@ -291,7 +298,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       }
     }
 
-    // 5. Guardado en paralelo en Firebase (campos independientes con merge: true)
+    // 5. Guardado en paralelo en Firebase
     const tareasFirebase = [
       actualizarMemoria(
         chatId,
@@ -306,9 +313,34 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
     }
 
     await Promise.all(tareasFirebase);
+  } catch (err) {
+    console.error("Error inesperado en ejecutarAnalisisBuffer:", err);
+    await bot.sendMessage(
+      chatId,
+      "⚠️ Ocurrió un error procesando tu mensaje. Intenta nuevamente o usa /cancelar."
+    ).catch(() => {});
   } finally {
+    if (procesandoIA.get(chatId) === tokenEjecucion) {
+      procesandoIA.delete(chatId);
+    }
+  }
+}
+
+// Comando /cancelar: detiene procesos en curso, limpia cola y libera candados
+function cancelarOperacionActual(chatId) {
+  const tokenActivo = procesandoIA.get(chatId);
+  if (tokenActivo) {
+    solicitudesCanceladas.set(chatId, tokenActivo);
     procesandoIA.delete(chatId);
   }
+  if (temporizadores.has(chatId)) {
+    clearTimeout(temporizadores.get(chatId));
+    temporizadores.delete(chatId);
+  }
+  bufferMensajes.delete(chatId);
+  modoPausa.delete(chatId);
+  eventosPendientes.delete(chatId);
+  saveUser(chatId, { eventos_pendientes: null }).catch(() => {});
 }
 
 function activarModoPausa(bot, chatId, mensajePersonalizado = null) {
@@ -388,7 +420,6 @@ function desactivarModoPausa(bot, chatId) {
 async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
   const chatId = msg.chat.id;
 
-  // Feedback inmediato al recibir audio, foto o texto en modo normal
   if (!modoPausa.get(chatId) || esInstantaneo) {
     bot.sendChatAction(chatId, 'typing').catch(() => {});
   }
@@ -423,7 +454,6 @@ async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
     clearTimeout(temporizadores.get(chatId));
   }
 
-  // Espera de 3s para agrupar mensajes cortos rápidos (para ráfagas largas está /pausa)
   const tiempoEspera = esInstantaneo ? 100 : 3000;
 
   const nuevoTimer = setTimeout(async () => {
@@ -438,5 +468,6 @@ module.exports = {
   eventosPendientes, 
   activarModoPausa, 
   desactivarModoPausa,
-  ejecutarAnalisisBuffer 
+  ejecutarAnalisisBuffer,
+  cancelarOperacionActual
 };

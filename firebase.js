@@ -1,4 +1,5 @@
 const admin = require("firebase-admin");
+const crypto = require("crypto");
 
 const serviceAccount = process.env.FIREBASE_CREDENTIALS 
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
@@ -21,6 +22,42 @@ const META_KCAL_HELDYN = 1800;
 const META_PROTEINA_G_HELDYN = 130;
 const META_AGUA_ML_HELDYN = 3000;
 
+// Cifrado AES-256 opcional para proteger las API Keys de los usuarios
+// Si defines ENCRYPTION_KEY en Oracle, cifra automáticamente; si no, funciona en modo compatible
+function obtenerClaveCifrado() {
+  const secreto = process.env.ENCRYPTION_KEY;
+  if (!secreto) return null;
+  return crypto.createHash('sha256').update(secreto).digest();
+}
+
+function cifrarTexto(texto) {
+  if (!texto || texto.startsWith("enc:")) return texto;
+  const clave = obtenerClaveCifrado();
+  if (!clave) return texto;
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv('aes-256-cbc', clave, iv);
+  let cifrado = cipher.update(texto, 'utf8', 'hex');
+  cifrado += cipher.final('hex');
+  return `enc:${iv.toString('hex')}:${cifrado}`;
+}
+
+function descifrarTexto(texto) {
+  if (!texto || !texto.startsWith("enc:")) return texto;
+  const clave = obtenerClaveCifrado();
+  if (!clave) return texto;
+  try {
+    const partes = texto.split(':');
+    const iv = Buffer.from(partes[1], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-cbc', clave, iv);
+    let descifrado = decipher.update(partes[2], 'hex', 'utf8');
+    descifrado += decipher.final('utf8');
+    return descifrado;
+  } catch (e) {
+    console.error("Error descifrando API Key:", e.message);
+    return texto;
+  }
+}
+
 function obtenerFechaHoyPeru() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Lima',
@@ -33,11 +70,12 @@ function obtenerFechaHoyPeru() {
 // Guardar o actualizar datos de un usuario (actualiza siempre su última actividad)
 async function saveUser(userId, data) {
   try {
+    const payload = { ...data, ultima_actividad: Date.now() };
+    if (payload.gemini_api_key) {
+      payload.gemini_api_key = cifrarTexto(payload.gemini_api_key);
+    }
     const userRef = db.collection('usuarios').doc(userId.toString());
-    await userRef.set({
-      ...data,
-      ultima_actividad: Date.now()
-    }, { merge: true });
+    await userRef.set(payload, { merge: true });
     return true;
   } catch (error) {
     console.error("Error guardando en Firebase:", error);
@@ -53,7 +91,11 @@ async function getUser(userId) {
     if (!doc.exists) {
       return null;
     }
-    return doc.data();
+    const data = doc.data();
+    if (data && data.gemini_api_key) {
+      data.gemini_api_key = descifrarTexto(data.gemini_api_key);
+    }
+    return data;
   } catch (error) {
     console.error("Error leyendo de Firebase:", error);
     return null;
@@ -87,13 +129,11 @@ async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResu
       resumen = nuevoResumenImportante;
     }
 
-    // Si ya pasaron 7 días, limpiamos el historial largo y reiniciamos el contador semanal
     if (ahora - inicioSemana >= SIETE_DIAS_MS) {
       historial = [];
       inicioSemana = ahora;
     }
 
-    // Recortamos respuestas muy largas del bot en el historial para ahorrar tokens en la capa gratuita
     const respuestaCompacta = respuestaBot && respuestaBot.length > 400
       ? respuestaBot.slice(0, 400) + "..."
       : respuestaBot;
@@ -123,7 +163,13 @@ async function getAllUsers() {
   try {
     const snapshot = await db.collection('usuarios').where('registrado', '==', true).get();
     const usuarios = [];
-    snapshot.forEach(doc => usuarios.push(doc.data()));
+    snapshot.forEach(doc => {
+      const data = doc.data();
+      if (data && data.gemini_api_key) {
+        data.gemini_api_key = descifrarTexto(data.gemini_api_key);
+      }
+      usuarios.push(data);
+    });
     return usuarios;
   } catch (error) {
     console.error("Error obteniendo todos los usuarios:", error);
@@ -159,13 +205,18 @@ async function limpiarUsuariosInactivos() {
   }
 }
 
-// Estructura base de métricas honestas (avances y retrocesos)
+// Estructura base de métricas honestas (avances, retrocesos, rachas y semana actual)
 function obtenerMetricasBase(actual = {}) {
   return {
     cumplidos: actual.cumplidos || 0,
     parciales: actual.parciales || 0,
     fallidos: actual.fallidos || 0,
     total_checkins: actual.total_checkins || 0,
+    racha_actual: actual.racha_actual || 0,
+    mejor_racha: actual.mejor_racha || 0,
+    semana_cumplidos: actual.semana_cumplidos || 0,
+    semana_parciales: actual.semana_parciales || 0,
+    semana_fallidos: actual.semana_fallidos || 0,
     bloques_estudio: actual.bloques_estudio || 0,
     minutos_ejercicio: actual.minutos_ejercicio || 0,
     dias_habitos_ok: actual.dias_habitos_ok || 0,
@@ -263,11 +314,27 @@ async function registrarLogro(userId, estadoCumplimiento) {
 
     const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
 
-    if (estadoCumplimiento === 'CUMPLIDO') metricas.cumplidos += 1;
-    if (estadoCumplimiento === 'PARCIAL') metricas.parciales += 1;
+    if (estadoCumplimiento === 'CUMPLIDO') {
+      metricas.cumplidos += 1;
+      metricas.semana_cumplidos += 1;
+      metricas.racha_actual += 1;
+      if (metricas.racha_actual > metricas.mejor_racha) {
+        metricas.mejor_racha = metricas.racha_actual;
+      }
+    }
+    if (estadoCumplimiento === 'PARCIAL') {
+      metricas.parciales += 1;
+      metricas.semana_parciales += 1;
+      metricas.racha_actual += 1;
+      if (metricas.racha_actual > metricas.mejor_racha) {
+        metricas.mejor_racha = metricas.racha_actual;
+      }
+    }
     if (estadoCumplimiento === 'FALLIDO') {
       metricas.fallidos += 1;
+      metricas.semana_fallidos += 1;
       metricas.retrocesos += 1;
+      metricas.racha_actual = 0;
     }
     metricas.total_checkins += 1;
 
@@ -276,6 +343,21 @@ async function registrarLogro(userId, estadoCumplimiento) {
   } catch (error) {
     console.error("Error registrando logro:", error);
     return null;
+  }
+}
+
+// Reinicia los contadores semanales cada domingo después de enviar el resumen semanal
+async function reiniciarContadoresSemanales(userId) {
+  try {
+    const userData = await getUser(userId);
+    if (!userData) return;
+    const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
+    metricas.semana_cumplidos = 0;
+    metricas.semana_parciales = 0;
+    metricas.semana_fallidos = 0;
+    await saveUser(userId, { metricas_rendimiento: metricas });
+  } catch (error) {
+    console.error("Error reiniciando contadores semanales:", error);
   }
 }
 
@@ -288,7 +370,6 @@ async function registrarProgresoDetallado(userId, datos = {}) {
     const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
     const hoy = obtenerFechaHoyPeru();
 
-    // Si es Heldyn y cambió de día sin pasar por el cron de las 11:55 PM, cerramos el día previo primero
     let diario = userData.diario;
     if (userData.es_heldyn) {
       if (diario && diario.fecha !== hoy && !diario.evaluado) {
@@ -348,6 +429,7 @@ module.exports = {
   getAllUsers, 
   registrarLogro, 
   registrarProgresoDetallado,
+  reiniciarContadoresSemanales,
   limpiarUsuariosInactivos,
   evaluarYCerrarDiaHeldyn,
   obtenerUsuarioHeldyn,

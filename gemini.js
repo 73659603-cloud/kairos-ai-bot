@@ -1,5 +1,5 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
-const { reglasBase, reglasExtraHeldyn } = require("./prompts");
+const { reglasBase, reglasConPrioridades, reglasExtraHeldyn } = require("./prompts");
 const { leerCalendarioDia } = require("./calendar");
 const { obtenerFechaHoyPeru } = require("./firebase");
 
@@ -11,10 +11,23 @@ const MODELOS_CASCADA = [
   "gemini-3.5-flash-lite"
 ];
 
+// Límite estricto por modelo para evitar esperas de 3-10 minutos
+const TIMEOUT_MODELO_MS = 18000;
+const TIMEOUT_VALIDACION_MS = 10000;
+
 // Recuerda qué modelo respondió bien hace poco para no perder segundos tropezando con modelos saturados
 let ultimoModeloExitoso = null;
 let timestampModeloExitoso = 0;
 const STICKY_MODEL_TTL_MS = 10 * 60 * 1000;
+
+function conTimeout(promesa, ms, etiqueta) {
+  return Promise.race([
+    promesa,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`Timeout (${ms / 1000}s) en ${etiqueta}`)), ms)
+    )
+  ]);
+}
 
 function obtenerOrdenModelos() {
   if (
@@ -32,6 +45,9 @@ function obtenerOrdenModelos() {
 
 function diagnosticarErrorGemini(error) {
   const msg = (error && error.message) ? error.message : String(error);
+  if (msg.includes("Timeout")) {
+    return "Sin respuesta a tiempo (Timeout).";
+  }
   if (msg.includes("400") && msg.toLowerCase().includes("api key")) {
     return "API Key inválida o mal copiada (Error 400).";
   }
@@ -53,7 +69,7 @@ function diagnosticarErrorGemini(error) {
   return `Detalle técnico: ${msg.slice(0, 120)}`;
 }
 
-// Prueba rápida para validar la API Key en el Paso 3 de /start (usa solo el modelo ligero para responder al instante)
+// Prueba rápida para validar la API Key en el Paso 3 de /start (con timeout de 10s)
 async function validarApiKeyGemini(apiKeyUsuario) {
   if (!apiKeyUsuario || apiKeyUsuario.trim().length < 15) {
     return { valida: false, error: "La API Key es demasiado corta." };
@@ -67,19 +83,20 @@ async function validarApiKeyGemini(apiKeyUsuario) {
       model: modeloRapido,
       generationConfig: { maxOutputTokens: 5 }
     });
-    await model.generateContent("OK");
+    await conTimeout(model.generateContent("OK"), TIMEOUT_VALIDACION_MS, modeloRapido);
     return { valida: true };
   } catch (error) {
     const causa = diagnosticarErrorGemini(error);
     if (causa.includes("API Key inválida") || causa.includes("Permiso denegado")) {
       return { valida: false, error: causa };
     }
-    // Si dio 429/503 temporal, dejamos pasar para no bloquear el registro por saturación de Google
     return { valida: true };
   }
 }
 
 async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
+  const inicioTotal = Date.now();
+
   if (!apiKeyUsuario || apiKeyUsuario.trim().length < 15) {
     return "⚠️ *Diagnóstico:* Tu API Key guardada está incompleta. Usa /start para actualizarla.";
   }
@@ -103,17 +120,17 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     : "Analiza el archivo multimedia (audio o imagen) adjunto y procede según tus reglas.";
 
   const esHeldyn = Boolean(userData.es_heldyn);
-  const prioridades = (userData.prioridades_texto && userData.prioridades_texto.trim())
-    ? userData.prioridades_texto
-    : "No especificadas (el usuario omitió el paso opcional de prioridades; no lo obligues a configurarlas, entiende directamente qué eventos quiere crear, editar o borrar y organízalo según su Google Calendar).";
+  const tienePrioridades = Boolean(userData.prioridades_texto && userData.prioridades_texto.trim());
   const resumenMemoria = userData.resumen_memoria || "Sin notas activas.";
   const historial = (userData.historial_activo || []).slice(-6);
   const m = userData.metricas_rendimiento || {};
 
   // Leemos hoy + próximos 2 días desde caché RAM (30 min) con IDs para editar/eliminar
+  const tCal = Date.now();
   const eventosCalendar = userData.calendar_email 
     ? await leerCalendarioDia(userData.calendar_email, true) 
     : "Sin correo de calendario configurado.";
+  console.log(`⏱️ Calendar leído en ${Date.now() - tCal} ms`);
 
   const ahoraPeru = new Date().toLocaleString("es-PE", { 
     timeZone: "America/Lima", 
@@ -122,13 +139,14 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
   });
 
   const textoHistorial = historial.length > 0
-    ? historial.map(h => `Estudiante: ${h.usuario}\nKAIROS AI: ${h.kairos}`).join("\n---\n")
+    ? historial.map(h => `Usuario: ${h.usuario}\nKAIROS AI: ${h.kairos}`).join("\n---\n")
     : "Inicio de la conversación.";
 
   // Métricas separadas: General vs. Heldyn
   let bloqueMetricas =
     `• Jornadas al 100%: ${m.cumplidos || 0} | Parciales: ${m.parciales || 0} | Fallidas: ${m.fallidos || 0}\n` +
-    `• Bloques de estudio/enfoque completados: ${m.bloques_estudio || 0}\n` +
+    `• Racha actual: ${m.racha_actual || 0} días (Mejor racha: ${m.mejor_racha || 0})\n` +
+    `• Bloques completados: ${m.bloques_estudio || 0}\n` +
     `• Retrocesos registrados: ${m.retrocesos || 0}`;
 
   if (esHeldyn) {
@@ -149,18 +167,20 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
       `• Agua acumulada hoy: ${diario.agua_hoy_ml || 0} / 3000 ml`;
   }
 
+  const seccionPrioridades = tienePrioridades
+    ? `\n=== PERFIL Y PRIORIDADES DEL USUARIO (FIREBASE) ===\n${userData.prioridades_texto}\n`
+    : `\n=== PERFIL Y PRIORIDADES DEL USUARIO ===\nNo configuradas (el usuario eligió modo neutral; no inventes prioridades ni contexto académico).\n`;
+
   const promptCompleto = `
 ${reglasBase}
+${tienePrioridades ? reglasConPrioridades : ""}
 ${esHeldyn ? reglasExtraHeldyn : ""}
 === FECHA Y HORA EXACTA ACTUAL (PERÚ) ===
 Hoy es: ${ahoraPeru}
 
 === AGENDA REAL DE SU GOOGLE CALENDAR (HOY Y PRÓXIMOS 2 DÍAS, CON IDs) ===
 ${eventosCalendar}
-
-=== PERFIL Y PRIORIDADES DEL ESTUDIANTE (FIREBASE) ===
-${prioridades}
-
+${seccionPrioridades}
 === MÉTRICAS REALES ACUMULADAS EN FIREBASE (VICTORIAS VS. RETROCESOS) ===
 ${bloqueMetricas}
 
@@ -170,7 +190,7 @@ ${resumenMemoria}
 === HISTORIAL RECIENTE DE LA CONVERSACIÓN (NO OLVIDAR) ===
 ${textoHistorial}
 
-=== NUEVO MENSAJE / AUDIO / CITA DEL ESTUDIANTE ===
+=== NUEVO MENSAJE / AUDIO / CITA DEL USUARIO ===
 ${mensajeActual}
 `;
 
@@ -180,6 +200,7 @@ ${mensajeActual}
   const ordenModelos = obtenerOrdenModelos();
 
   for (const nombreModelo of ordenModelos) {
+    const tModelo = Date.now();
     try {
       console.log(`🔄 Intentando con modelo: ${nombreModelo}...`);
       const model = genAI.getGenerativeModel({ 
@@ -189,17 +210,21 @@ ${mensajeActual}
           temperature: 0.7
         }
       });
-      const result = await model.generateContent(contenidoEnviar);
+      const result = await conTimeout(
+        model.generateContent(contenidoEnviar),
+        TIMEOUT_MODELO_MS,
+        nombreModelo
+      );
       const response = await result.response;
       const textoRespuesta = response.text();
 
       ultimoModeloExitoso = nombreModelo;
       timestampModeloExitoso = Date.now();
-      console.log(`✅ Respuesta exitosa usando: ${nombreModelo}`);
+      console.log(`✅ Respuesta exitosa (${nombreModelo}) en ${((Date.now() - tModelo) / 1000).toFixed(1)}s | Total: ${((Date.now() - inicioTotal) / 1000).toFixed(1)}s`);
       return textoRespuesta;
     } catch (error) {
       const causaExacta = diagnosticarErrorGemini(error);
-      console.warn(`⚠️ Falló ${nombreModelo} -> ${causaExacta}`);
+      console.warn(`⚠️ Falló ${nombreModelo} tras ${((Date.now() - tModelo) / 1000).toFixed(1)}s -> ${causaExacta}`);
       registroFallos.push(`• *${nombreModelo}:* ${causaExacta}`);
 
       if (causaExacta.includes("API Key inválida") || causaExacta.includes("Permiso denegado")) {

@@ -4,12 +4,20 @@ const serviceAccount = process.env.FIREBASE_CREDENTIALS
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
   : null;
 
-// Caché en RAM aprovechando que Railway mantiene el servidor encendido (30 minutos)
+// Caché en RAM aprovechando que Oracle mantiene el servidor encendido (30 minutos)
 const cacheCalendario = new Map();
 const CACHE_TTL_MS = 30 * 60 * 1000;
+const CALENDAR_TIMEOUT_MS = 12000;
 
 // Cliente JWT reutilizable en RAM (Singleton) para ahorrar latencia en cada operación
 let clienteCalendarSingleton = null;
+
+function conTimeout(promesa, ms = CALENDAR_TIMEOUT_MS, mensaje = "Tiempo de espera agotado en Google Calendar") {
+  return Promise.race([
+    promesa,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(mensaje)), ms))
+  ]);
+}
 
 const COLORES_CALENDAR = {
   'lavanda': '1',
@@ -104,11 +112,11 @@ async function validarPermisoCalendar(correoUsuario) {
   let ultimoError = "";
   for (let intento = 1; intento <= 2; intento++) {
     try {
-      await calendar.events.list({
+      await conTimeout(calendar.events.list({
         calendarId: correoUsuario.trim(),
         maxResults: 1,
         timeZone: 'America/Lima'
-      });
+      }));
       return { valido: true };
     } catch (error) {
       ultimoError = error.message;
@@ -128,13 +136,13 @@ async function buscarEventoId(calendar, correoUsuario, tituloBuscar, fechaRefere
     const min = new Date(baseDate.getTime() - 24 * 60 * 60 * 1000).toISOString();
     const max = new Date(baseDate.getTime() + 24 * 60 * 60 * 1000).toISOString();
 
-    const res = await calendar.events.list({
+    const res = await conTimeout(calendar.events.list({
       calendarId: correoUsuario.trim(),
       timeMin: min,
       timeMax: max,
       singleEvents: true,
       timeZone: 'America/Lima'
-    });
+    }));
 
     const items = res.data.items || [];
     const buscado = (tituloBuscar || '').toLowerCase().trim();
@@ -171,10 +179,10 @@ async function agendarEvento(correoUsuario, datosEvento) {
       const eventId = datosEvento.id || await buscarEventoId(calendar, calId, datosEvento.titulo, datosEvento.inicio);
       if (!eventId) throw new Error(`No se encontró el evento "${datosEvento.titulo}" para eliminar.`);
 
-      await calendar.events.delete({
+      await conTimeout(calendar.events.delete({
         calendarId: calId,
         eventId: eventId
-      });
+      }));
       invalidarCacheCalendar(calId);
       console.log("🗑️ Evento eliminado de Google Calendar:", datosEvento.titulo);
       return { exito: true, operacion: 'ELIMINAR' };
@@ -209,11 +217,11 @@ async function agendarEvento(correoUsuario, datosEvento) {
     if (operacion === 'EDITAR') {
       const eventId = datosEvento.id || await buscarEventoId(calendar, calId, datosEvento.titulo_original || datosEvento.titulo, datosEvento.inicio);
       if (eventId) {
-        const respuesta = await calendar.events.patch({
+        const respuesta = await conTimeout(calendar.events.patch({
           calendarId: calId,
           eventId: eventId,
           resource: recursoEvento
-        });
+        }));
         invalidarCacheCalendar(calId);
         console.log("✏️ Evento editado en Google Calendar:", datosEvento.titulo);
         return { exito: true, link: respuesta.data.htmlLink, operacion: 'EDITAR' };
@@ -221,10 +229,10 @@ async function agendarEvento(correoUsuario, datosEvento) {
     }
 
     // 3. OPERACIÓN CREAR EVENTO NUEVO
-    const respuesta = await calendar.events.insert({
+    const respuesta = await conTimeout(calendar.events.insert({
       calendarId: calId,
       resource: recursoEvento,
-    });
+    }));
 
     invalidarCacheCalendar(calId);
     console.log("✅ Evento creado en Google Calendar:", datosEvento.titulo);
@@ -266,7 +274,6 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
 
     let finPeru = `${partesHoy}T23:59:59-05:00`;
     if (incluirIds) {
-      // Para la IA incluimos hoy + próximos 2 días (total 3 días)
       const enDosDias = new Date(hoyDate.getTime() + 2 * 24 * 60 * 60 * 1000);
       const partesFin = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/Lima',
@@ -277,7 +284,7 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
       finPeru = `${partesFin}T23:59:59-05:00`;
     }
 
-    const res = await calendar.events.list({
+    const res = await conTimeout(calendar.events.list({
       calendarId: calId,
       timeMin: inicioPeru,
       timeMax: finPeru,
@@ -285,7 +292,7 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
       singleEvents: true,
       orderBy: 'startTime',
       timeZone: 'America/Lima'
-    });
+    }));
 
     const eventos = res.data.items;
     let salida = "";
@@ -298,7 +305,6 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
       return salida;
     }
 
-    // Formato compacto con ID (ahorra tokens) cuando lo lee la IA internamente
     if (incluirIds) {
       salida = eventos.map((e, idx) => {
         const esTodoElDia = !e.start.dateTime;
@@ -336,7 +342,6 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
       return salida;
     }
 
-    // Formato visual organizado por franjas (Mañana / Tarde / Noche) para Telegram
     const todoElDia = [];
     const manana = [];
     const tarde = [];
