@@ -90,32 +90,71 @@ async function extraerContenidoMensaje(bot, msg) {
   return { itemsExtraidos, resumenTexto };
 }
 
-function extraerBloqueCalendarJSON(textoRespuesta) {
-  const marcador = "[CALENDAR_JSON:";
-  const idxInicio = textoRespuesta.indexOf(marcador);
+// Extractor seguro de etiquetas JSON con llaves/corchetes anidados (ej. [CALENDAR_JSON:{...}] o [PROGRESO_JSON:{...}])
+function extraerEtiquetaJSON(texto, marcador) {
+  const idxInicio = texto.indexOf(marcador);
   if (idxInicio === -1) {
-    return { textoLimpio: textoRespuesta, datosCal: null };
+    return { textoLimpio: texto, datos: null };
   }
 
-  const desdeMarcador = textoRespuesta.slice(idxInicio + marcador.length);
-  const idxUltimoCierre = desdeMarcador.lastIndexOf("]");
+  let i = idxInicio + marcador.length;
+  while (i < texto.length && /\s/.test(texto[i])) i++;
 
-  if (idxUltimoCierre === -1) {
-    return { textoLimpio: textoRespuesta.slice(0, idxInicio).trim(), datosCal: null };
+  const charInicio = texto[i];
+  if (charInicio !== '{' && charInicio !== '[') {
+    return { textoLimpio: texto, datos: null };
   }
 
-  const jsonCrudo = desdeMarcador.slice(0, idxUltimoCierre).trim();
-  const textoLimpio = (
-    textoRespuesta.slice(0, idxInicio) + 
-    desdeMarcador.slice(idxUltimoCierre + 1)
-  ).replace(/\}\]\s*$/g, "").trim();
+  let profundidad = 0;
+  let enComillas = false;
+  let escapado = false;
+  let idxFinJSON = -1;
+
+  for (let j = i; j < texto.length; j++) {
+    const ch = texto[j];
+    if (enComillas) {
+      if (escapado) {
+        escapado = false;
+      } else if (ch === '\\') {
+        escapado = true;
+      } else if (ch === '"') {
+        enComillas = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      enComillas = true;
+    } else if (ch === '{' || ch === '[') {
+      profundidad++;
+    } else if (ch === '}' || ch === ']') {
+      profundidad--;
+      if (profundidad === 0) {
+        idxFinJSON = j;
+        break;
+      }
+    }
+  }
+
+  if (idxFinJSON === -1) {
+    return { textoLimpio: texto.slice(0, idxInicio).trim(), datos: null };
+  }
+
+  const jsonCrudo = texto.slice(i, idxFinJSON + 1).trim();
+
+  // Avanzamos hasta el ']' de cierre de la etiqueta si existe
+  let idxFinEtiqueta = idxFinJSON + 1;
+  while (idxFinEtiqueta < texto.length && /\s/.test(texto[idxFinEtiqueta])) idxFinEtiqueta++;
+  if (texto[idxFinEtiqueta] === ']') idxFinEtiqueta++;
+
+  const textoLimpio = (texto.slice(0, idxInicio) + texto.slice(idxFinEtiqueta)).trim();
 
   try {
-    const datosCal = JSON.parse(jsonCrudo);
-    return { textoLimpio, datosCal };
+    const datos = JSON.parse(jsonCrudo);
+    return { textoLimpio, datos };
   } catch (e) {
-    console.error("Error parseando JSON de Calendar:", e.message);
-    return { textoLimpio, datosCal: null };
+    console.error(`Error parseando ${marcador}:`, e.message);
+    return { textoLimpio, datos: null };
   }
 }
 
@@ -184,7 +223,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       clearInterval(intervaloTyping);
     }
 
-    // Si el usuario ejecutó /cancelar mientras la IA respondía, descartamos la respuesta
     if (solicitudesCanceladas.get(chatId) === tokenEjecucion) {
       solicitudesCanceladas.delete(chatId);
       return;
@@ -217,22 +255,24 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       respuesta = respuesta.replace(matchMemoria[0], "").trim();
     }
 
-    // 2. Extraer métricas [PROGRESO_JSON:{...}]
-    let datosProgGuardar = null;
-    const matchProgreso = respuesta.match(/\[PROGRESO_JSON:(\{[\s\S]*?\})\]/i);
-    if (matchProgreso) {
-      try {
-        datosProgGuardar = JSON.parse(matchProgreso[1]);
-      } catch (e) {
-        console.error("Error parseando PROGRESO_JSON:", e.message);
-      }
-      respuesta = respuesta.replace(matchProgreso[0], "").trim();
+    // 2. Extraer actualización de prioridades por lenguaje natural [ACTUALIZAR_PRIORIDADES: ...]
+    let nuevasPrioridades = null;
+    const matchPrioridades = respuesta.match(/\[ACTUALIZAR_PRIORIDADES:([\s\S]*?)\]/i);
+    if (matchPrioridades) {
+      nuevasPrioridades = matchPrioridades[1].trim();
+      respuesta = respuesta.replace(matchPrioridades[0], "").trim();
     }
 
-    // 3. Extraer JSON de Calendar
-    const { textoLimpio, datosCal } = extraerBloqueCalendarJSON(respuesta);
-    const respuestaLimpia = textoLimpio.replace(/\*\*/g, '*');
-    
+    // 3. Extraer métricas [PROGRESO_JSON:{...}] con soporte para objetos anidados y restas
+    const extraccionProg = extraerEtiquetaJSON(respuesta, "[PROGRESO_JSON:");
+    respuesta = extraccionProg.textoLimpio;
+    const datosProgGuardar = extraccionProg.datos;
+
+    // 4. Extraer JSON de Calendar [CALENDAR_JSON:{...}]
+    const extraccionCal = extraerEtiquetaJSON(respuesta, "[CALENDAR_JSON:");
+    const datosCal = extraccionCal.datos;
+    const respuestaLimpia = extraccionCal.textoLimpio.replace(/\*\*/g, '*');
+
     let listaEventos = [];
     let accionCal = null;
 
@@ -252,10 +292,9 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
     let opcionesPropuesta = {};
     if (listaEventos.length > 0 && accionCal === 'PROPONER') {
       eventosPendientes.set(chatId, listaEventos);
-      // Respaldo en Firebase para que los botones no mueran si Oracle reinicia
       saveUser(chatId, { eventos_pendientes: listaEventos }).catch(() => {});
 
-      const textoBotonConfirmar = listaEventos.length > 1 
+      const textoBotonConfirmar = listaEventos.length > 1
         ? `✅ Confirmar (${listaEventos.length} bloques)`
         : `✅ Confirmar en Calendar`;
 
@@ -268,18 +307,14 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       };
     }
 
-    // 4. División en 2 Bloques (envío inmediato a Telegram antes de escrituras a Firebase)
+    // 5. Envío a Telegram (1 o 2 bloques)
     if (respuestaLimpia.includes("[SEPARADOR_BLOQUE]")) {
       const partes = respuestaLimpia.split("[SEPARADOR_BLOQUE]");
       const bloque1 = partes[0].trim();
       const bloque2 = partes.slice(1).join("\n\n").trim();
 
-      if (bloque1) {
-        await enviarMensajeSeguro(bot, chatId, bloque1);
-      }
-      if (bloque2) {
-        await enviarMensajeSeguro(bot, chatId, bloque2, opcionesPropuesta);
-      }
+      if (bloque1) await enviarMensajeSeguro(bot, chatId, bloque1);
+      if (bloque2) await enviarMensajeSeguro(bot, chatId, bloque2, opcionesPropuesta);
     } else {
       await enviarMensajeSeguro(bot, chatId, respuestaLimpia, opcionesPropuesta);
     }
@@ -298,7 +333,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       }
     }
 
-    // 5. Guardado en paralelo en Firebase
+    // 6. Guardado en paralelo en Firebase
     const tareasFirebase = [
       actualizarMemoria(
         chatId,
@@ -310,6 +345,10 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
 
     if (datosProgGuardar) {
       tareasFirebase.push(registrarProgresoDetallado(chatId, datosProgGuardar));
+    }
+
+    if (nuevasPrioridades !== null) {
+      tareasFirebase.push(saveUser(chatId, { prioridades_texto: nuevasPrioridades }));
     }
 
     await Promise.all(tareasFirebase);
@@ -326,7 +365,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
   }
 }
 
-// Comando /cancelar: detiene procesos en curso, limpia cola y libera candados
 function cancelarOperacionActual(chatId) {
   const tokenActivo = procesandoIA.get(chatId);
   if (tokenActivo) {
@@ -463,10 +501,10 @@ async function manejarMensaje(bot, msg, userData, esInstantaneo = false) {
   temporizadores.set(chatId, nuevoTimer);
 }
 
-module.exports = { 
-  manejarMensaje, 
-  eventosPendientes, 
-  activarModoPausa, 
+module.exports = {
+  manejarMensaje,
+  eventosPendientes,
+  activarModoPausa,
   desactivarModoPausa,
   ejecutarAnalisisBuffer,
   cancelarOperacionActual

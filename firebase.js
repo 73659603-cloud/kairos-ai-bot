@@ -1,8 +1,8 @@
 const admin = require("firebase-admin");
 const crypto = require("crypto");
 
-const serviceAccount = process.env.FIREBASE_CREDENTIALS 
-  ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
+const serviceAccount = process.env.FIREBASE_CREDENTIALS
+  ? JSON.parse(process.env.FIREBASE_CREDENTIALS)
   : null;
 
 if (serviceAccount) {
@@ -17,13 +17,16 @@ if (serviceAccount) {
 const db = admin.firestore();
 const SIETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Metas diarias de Heldyn
-const META_KCAL_HELDYN = 1800;
-const META_PROTEINA_G_HELDYN = 130;
-const META_AGUA_ML_HELDYN = 3000;
+// Módulos opcionales (todos apagados por defecto para que cada usuario active solo lo que use)
+const MODULOS_DEFAULT = {
+  calorias: { activo: false, meta: 1800 },  // límite máximo diario (kcal)
+  proteina: { activo: false, meta: 130 },   // mínimo diario (g)
+  agua: { activo: false, meta: 3000 },      // mínimo diario (ml)
+  ejercicio: { activo: false, meta: 30 },   // mínimo diario (min)
+  bloques: { activo: false, meta: 3 }       // mínimo diario (bloques de enfoque)
+};
 
 // Cifrado AES-256 opcional para proteger las API Keys de los usuarios
-// Si defines ENCRYPTION_KEY en Oracle, cifra automáticamente; si no, funciona en modo compatible
 function obtenerClaveCifrado() {
   const secreto = process.env.ENCRYPTION_KEY;
   if (!secreto) return null;
@@ -58,16 +61,36 @@ function descifrarTexto(texto) {
   }
 }
 
-function obtenerFechaHoyPeru() {
+function obtenerFechaHoyPeru(desfaseDias = 0) {
+  const fecha = new Date(Date.now() + desfaseDias * 24 * 60 * 60 * 1000);
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Lima',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
-  }).format(new Date());
+  }).format(fecha);
 }
 
-// Guardar o actualizar datos de un usuario (actualiza siempre su última actividad)
+// Normaliza y devuelve los módulos de cualquier usuario (compatible con cuentas anteriores)
+function obtenerModulosUsuario(userData = {}) {
+  const guardados = (userData && userData.modulos) ? userData.modulos : {};
+  const resultado = {};
+  for (const clave of Object.keys(MODULOS_DEFAULT)) {
+    const def = MODULOS_DEFAULT[clave];
+    const actual = guardados[clave] || {};
+    resultado[clave] = {
+      activo: Boolean(actual.activo),
+      meta: Number(actual.meta) > 0 ? Number(actual.meta) : def.meta
+    };
+  }
+  return resultado;
+}
+
+function tieneAlgunModuloActivo(modulos) {
+  return Object.values(modulos || {}).some(m => m && m.activo);
+}
+
+// Guardar o actualizar datos de un usuario
 async function saveUser(userId, data) {
   try {
     const payload = { ...data, ultima_actividad: Date.now() };
@@ -88,9 +111,7 @@ async function getUser(userId) {
   try {
     const userRef = db.collection('usuarios').doc(userId.toString());
     const doc = await userRef.get();
-    if (!doc.exists) {
-      return null;
-    }
+    if (!doc.exists) return null;
     const data = doc.data();
     if (data && data.gemini_api_key) {
       data.gemini_api_key = descifrarTexto(data.gemini_api_key);
@@ -102,19 +123,7 @@ async function getUser(userId) {
   }
 }
 
-// Buscar si ya existe un usuario con Modo Heldyn activo (para proteger el comando /heldyn)
-async function obtenerUsuarioHeldyn() {
-  try {
-    const snapshot = await db.collection('usuarios').where('es_heldyn', '==', true).limit(1).get();
-    if (snapshot.empty) return null;
-    return snapshot.docs[0].data();
-  } catch (error) {
-    console.error("Error buscando usuario Heldyn:", error);
-    return null;
-  }
-}
-
-// Guardar mensajes en la memoria de Firebase (máximo 6 turnos para ahorrar tokens)
+// Guardar mensajes en la memoria de Firebase (máximo 6 turnos)
 async function actualizarMemoria(userId, mensajeUsuario, respuestaBot, nuevoResumenImportante = null) {
   try {
     const userData = await getUser(userId);
@@ -177,7 +186,7 @@ async function getAllUsers() {
   }
 }
 
-// Limpieza SEGURA: tras 7 días de inactividad solo vacía el historial antiguo, NUNCA borra la cuenta ni métricas
+// Limpieza SEGURA: tras 7 días de inactividad solo vacía historial antiguo
 async function limpiarUsuariosInactivos() {
   try {
     const ahora = Date.now();
@@ -198,41 +207,42 @@ async function limpiarUsuariosInactivos() {
       }
     }
     if (limpiados > 0) {
-      console.log(`🧹 Limpieza segura Firebase: historial vaciado en ${limpiados} cuenta(s) inactiva(s) por 7 días.`);
+      console.log(`🧹 Limpieza segura Firebase: historial vaciado en ${limpiados} cuenta(s) inactiva(s).`);
     }
   } catch (error) {
     console.error("Error limpiando historiales inactivos:", error);
   }
 }
 
-// Estructura base de métricas honestas (avances, retrocesos, rachas y semana actual)
+// Estructura base de métricas acumuladas (compatibles con cuentas existentes)
 function obtenerMetricasBase(actual = {}) {
   return {
     cumplidos: actual.cumplidos || 0,
     parciales: actual.parciales || 0,
     fallidos: actual.fallidos || 0,
     total_checkins: actual.total_checkins || 0,
-    racha_actual: actual.racha_actual || 0,
-    mejor_racha: actual.mejor_racha || 0,
     semana_cumplidos: actual.semana_cumplidos || 0,
     semana_parciales: actual.semana_parciales || 0,
     semana_fallidos: actual.semana_fallidos || 0,
     bloques_estudio: actual.bloques_estudio || 0,
     minutos_ejercicio: actual.minutos_ejercicio || 0,
-    dias_habitos_ok: actual.dias_habitos_ok || 0,
     dias_deficit_ok: actual.dias_deficit_ok || 0,
     dias_deficit_fallo: actual.dias_deficit_fallo || 0,
     dias_proteina_ok: actual.dias_proteina_ok || 0,
     dias_proteina_fallo: actual.dias_proteina_fallo || 0,
     dias_agua_ok: actual.dias_agua_ok || 0,
     dias_agua_fallo: actual.dias_agua_fallo || 0,
+    dias_ejercicio_ok: actual.dias_ejercicio_ok || 0,
+    dias_ejercicio_fallo: actual.dias_ejercicio_fallo || 0,
+    dias_bloques_ok: actual.dias_bloques_ok || 0,
+    dias_bloques_fallo: actual.dias_bloques_fallo || 0,
     retrocesos: actual.retrocesos || 0,
     peso_actual: actual.peso_actual || null,
     ultima_actualizacion: new Date().toISOString()
   };
 }
 
-// Estructura del contador temporal de HOY (solo para Heldyn)
+// Contadores temporales de HOY (generales para cualquier usuario con módulos activos)
 function obtenerDiarioBase(actual = {}) {
   const hoy = obtenerFechaHoyPeru();
   if (!actual || actual.fecha !== hoy) {
@@ -241,6 +251,8 @@ function obtenerDiarioBase(actual = {}) {
       kcal_hoy: 0,
       proteina_hoy_g: 0,
       agua_hoy_ml: 0,
+      ejercicio_hoy_min: 0,
+      bloques_hoy: 0,
       evaluado: false
     };
   }
@@ -249,44 +261,61 @@ function obtenerDiarioBase(actual = {}) {
     kcal_hoy: actual.kcal_hoy || 0,
     proteina_hoy_g: actual.proteina_hoy_g || 0,
     agua_hoy_ml: actual.agua_hoy_ml || 0,
+    ejercicio_hoy_min: actual.ejercicio_hoy_min || 0,
+    bloques_hoy: actual.bloques_hoy || 0,
     evaluado: Boolean(actual.evaluado)
   };
 }
 
-// Aplica el cierre matemático del día anterior si cambió la fecha y aún no se evaluó
-function aplicarEvaluacionDiariaSiPendiente(metricas, diarioPrevio) {
+// Evalúa los contadores diarios de un día pendiente según las metas personalizadas del usuario
+function aplicarEvaluacionDiariaSiPendiente(metricas, diarioPrevio, modulos) {
   if (!diarioPrevio || diarioPrevio.evaluado) return;
+
   const kcal = Number(diarioPrevio.kcal_hoy) || 0;
   const proteina = Number(diarioPrevio.proteina_hoy_g) || 0;
   const agua = Number(diarioPrevio.agua_hoy_ml) || 0;
+  const ejercicio = Number(diarioPrevio.ejercicio_hoy_min) || 0;
+  const bloques = Number(diarioPrevio.bloques_hoy) || 0;
 
-  if (kcal > 0) {
-    if (kcal <= META_KCAL_HELDYN) metricas.dias_deficit_ok += 1;
+  if (modulos.calorias.activo && kcal > 0) {
+    if (kcal <= modulos.calorias.meta) metricas.dias_deficit_ok += 1;
     else metricas.dias_deficit_fallo += 1;
   }
-  if (proteina > 0) {
-    if (proteina >= META_PROTEINA_G_HELDYN) metricas.dias_proteina_ok += 1;
+  if (modulos.proteina.activo && proteina > 0) {
+    if (proteina >= modulos.proteina.meta) metricas.dias_proteina_ok += 1;
     else metricas.dias_proteina_fallo += 1;
   }
-  if (agua > 0) {
-    if (agua >= META_AGUA_ML_HELDYN) metricas.dias_agua_ok += 1;
+  if (modulos.agua.activo && agua > 0) {
+    if (agua >= modulos.agua.meta) metricas.dias_agua_ok += 1;
     else metricas.dias_agua_fallo += 1;
+  }
+  if (modulos.ejercicio.activo && ejercicio > 0) {
+    if (ejercicio >= modulos.ejercicio.meta) metricas.dias_ejercicio_ok += 1;
+    else metricas.dias_ejercicio_fallo += 1;
+  }
+  if (modulos.bloques.activo && bloques > 0) {
+    if (bloques >= modulos.bloques.meta) metricas.dias_bloques_ok += 1;
+    else metricas.dias_bloques_fallo += 1;
   }
 }
 
-// Cierre nocturno automático (11:55 PM) para Heldyn: evalúa déficit, proteína y agua de hoy y deja todo en 0 para mañana
-async function evaluarYCerrarDiaHeldyn() {
+// Cierre nocturno automático (11:55 PM) para TODOS los usuarios con módulos activos
+async function evaluarYCerrarDiaUsuarios() {
   try {
-    const snapshot = await db.collection('usuarios').where('es_heldyn', '==', true).get();
+    const snapshot = await db.collection('usuarios').where('registrado', '==', true).get();
     const hoy = obtenerFechaHoyPeru();
+    let cerrados = 0;
 
     for (const doc of snapshot.docs) {
       const data = doc.data();
+      const modulos = obtenerModulosUsuario(data);
+      if (!tieneAlgunModuloActivo(modulos)) continue;
+
       const diario = data.diario;
       if (!diario || diario.evaluado) continue;
 
       const metricas = obtenerMetricasBase(data.metricas_rendimiento);
-      aplicarEvaluacionDiariaSiPendiente(metricas, diario);
+      aplicarEvaluacionDiariaSiPendiente(metricas, diario, modulos);
 
       await doc.ref.set({
         metricas_rendimiento: metricas,
@@ -295,18 +324,23 @@ async function evaluarYCerrarDiaHeldyn() {
           kcal_hoy: 0,
           proteina_hoy_g: 0,
           agua_hoy_ml: 0,
+          ejercicio_hoy_min: 0,
+          bloques_hoy: 0,
           evaluado: true
         }
       }, { merge: true });
+      cerrados++;
+    }
 
-      console.log(`🌙 Cierre automático Heldyn (${doc.id}): déficit, proteína y agua evaluados y reiniciados.`);
+    if (cerrados > 0) {
+      console.log(`🌙 Cierre automático diario completado en ${cerrados} cuenta(s).`);
     }
   } catch (error) {
-    console.error("Error en cierre diario Heldyn:", error);
+    console.error("Error en cierre diario de usuarios:", error);
   }
 }
 
-// Actualizar el contador de rendimiento en Firebase (Check-in nocturno)
+// Actualizar el contador de rendimiento en Firebase (Check-in nocturno — sin rachas frágiles)
 async function registrarLogro(userId, estadoCumplimiento) {
   try {
     const userData = await getUser(userId);
@@ -317,24 +351,13 @@ async function registrarLogro(userId, estadoCumplimiento) {
     if (estadoCumplimiento === 'CUMPLIDO') {
       metricas.cumplidos += 1;
       metricas.semana_cumplidos += 1;
-      metricas.racha_actual += 1;
-      if (metricas.racha_actual > metricas.mejor_racha) {
-        metricas.mejor_racha = metricas.racha_actual;
-      }
-    }
-    if (estadoCumplimiento === 'PARCIAL') {
+    } else if (estadoCumplimiento === 'PARCIAL') {
       metricas.parciales += 1;
       metricas.semana_parciales += 1;
-      metricas.racha_actual += 1;
-      if (metricas.racha_actual > metricas.mejor_racha) {
-        metricas.mejor_racha = metricas.racha_actual;
-      }
-    }
-    if (estadoCumplimiento === 'FALLIDO') {
+    } else if (estadoCumplimiento === 'FALLIDO') {
       metricas.fallidos += 1;
       metricas.semana_fallidos += 1;
       metricas.retrocesos += 1;
-      metricas.racha_actual = 0;
     }
     metricas.total_checkins += 1;
 
@@ -346,7 +369,7 @@ async function registrarLogro(userId, estadoCumplimiento) {
   }
 }
 
-// Reinicia los contadores semanales cada domingo después de enviar el resumen semanal
+// Reinicia los contadores semanales cada domingo
 async function reiniciarContadoresSemanales(userId) {
   try {
     const userData = await getUser(userId);
@@ -361,57 +384,155 @@ async function reiniciarContadoresSemanales(userId) {
   }
 }
 
-// Registrar avances específicos, retrocesos y (para Heldyn) suma matemática exacta de calorías, proteína y agua
+// Limpia el historial de áreas dejando únicamente los últimos 7 días
+function limpiarRegistroAreas7Dias(registro = {}) {
+  const fechaLimite = obtenerFechaHoyPeru(-6); // hoy + 6 días atrás = 7 días
+  const limpio = {};
+  for (const [fecha, areas] of Object.entries(registro || {})) {
+    if (fecha >= fechaLimite && areas && typeof areas === 'object' && Object.keys(areas).length > 0) {
+      limpio[fecha] = areas;
+    }
+  }
+  return limpio;
+}
+
+// Genera el resumen de balance de los últimos 7 días para Gemini y /progreso
+function obtenerResumenBalance7Dias(registroAreas = {}) {
+  const limpio = limpiarRegistroAreas7Dias(registroAreas);
+  const fechas = Object.keys(limpio).sort();
+  if (fechas.length === 0) {
+    return "Sin actividad registrada por áreas/proyectos en los últimos 7 días.";
+  }
+
+  const acumulado = {};
+  let totalUnidades = 0;
+
+  for (const fecha of fechas) {
+    for (const [area, unidades] of Object.entries(limpio[fecha])) {
+      const val = Number(unidades) || 0;
+      if (val <= 0) continue;
+      if (!acumulado[area]) {
+        acumulado[area] = { unidades: 0, dias: 0, ultimaFecha: fecha };
+      }
+      acumulado[area].unidades += val;
+      acumulado[area].dias += 1;
+      if (fecha > acumulado[area].ultimaFecha) {
+        acumulado[area].ultimaFecha = fecha;
+      }
+      totalUnidades += val;
+    }
+  }
+
+  const lista = Object.entries(acumulado).sort((a, b) => b[1].unidades - a[1].unidades);
+  if (lista.length === 0) {
+    return "Sin actividad registrada por áreas/proyectos en los últimos 7 días.";
+  }
+
+  return lista.map(([area, info]) => {
+    const pct = totalUnidades > 0 ? Math.round((info.unidades / totalUnidades) * 100) : 0;
+    return `• ${area}: ${info.unidades} avance(s) en ${info.dias} día(s) (${pct}% del esfuerzo registrado | último: ${info.ultimaFecha})`;
+  }).join("\n");
+}
+
+// Registra avances, correcciones (permite negativos !== 0), contadores diarios y balance de áreas
 async function registrarProgresoDetallado(userId, datos = {}) {
   try {
     const userData = await getUser(userId);
     if (!userData) return null;
 
+    const modulos = obtenerModulosUsuario(userData);
     const metricas = obtenerMetricasBase(userData.metricas_rendimiento);
     const hoy = obtenerFechaHoyPeru();
 
     let diario = userData.diario;
-    if (userData.es_heldyn) {
-      if (diario && diario.fecha !== hoy && !diario.evaluado) {
-        aplicarEvaluacionDiariaSiPendiente(metricas, diario);
-      }
-      diario = obtenerDiarioBase(diario);
+    if (diario && diario.fecha !== hoy && !diario.evaluado && tieneAlgunModuloActivo(modulos)) {
+      aplicarEvaluacionDiariaSiPendiente(metricas, diario, modulos);
+    }
+    diario = obtenerDiarioBase(diario);
+
+    let huboCambioDiario = false;
+
+    const deltaBloques = Number(datos.bloques_estudio);
+    if (!isNaN(deltaBloques) && deltaBloques !== 0) {
+      metricas.bloques_estudio = Math.max(0, metricas.bloques_estudio + Math.round(deltaBloques));
+      diario.bloques_hoy = Math.max(0, diario.bloques_hoy + Math.round(deltaBloques));
+      huboCambioDiario = true;
     }
 
-    if (Number(datos.bloques_estudio) > 0) {
-      metricas.bloques_estudio += Number(datos.bloques_estudio);
+    const deltaEjercicio = Number(datos.minutos_ejercicio);
+    if (!isNaN(deltaEjercicio) && deltaEjercicio !== 0) {
+      metricas.minutos_ejercicio = Math.max(0, metricas.minutos_ejercicio + Math.round(deltaEjercicio));
+      diario.ejercicio_hoy_min = Math.max(0, diario.ejercicio_hoy_min + Math.round(deltaEjercicio));
+      huboCambioDiario = true;
     }
-    if (Number(datos.minutos_ejercicio) > 0) {
-      metricas.minutos_ejercicio += Number(datos.minutos_ejercicio);
+
+    const deltaRetrocesos = Number(datos.retrocesos);
+    if (!isNaN(deltaRetrocesos) && deltaRetrocesos !== 0) {
+      metricas.retrocesos = Math.max(0, metricas.retrocesos + Math.round(deltaRetrocesos));
     }
-    if (Number(datos.habitos_ok) > 0 || datos.habitos_ok === true) {
-      metricas.dias_habitos_ok += 1;
-    }
-    if (Number(datos.retrocesos) > 0) {
-      metricas.retrocesos += Number(datos.retrocesos);
-    }
+
     if (datos.peso && Number(datos.peso) > 30) {
       metricas.peso_actual = Number(datos.peso);
     }
 
-    const payloadGuardar = { metricas_rendimiento: metricas };
-
-    if (userData.es_heldyn) {
-      if (Number(datos.kcal_sumar) > 0) {
-        diario.kcal_hoy += Math.round(Number(datos.kcal_sumar));
-        diario.evaluado = false;
+    if (modulos.calorias.activo) {
+      const deltaKcal = Number(datos.kcal_sumar);
+      if (!isNaN(deltaKcal) && deltaKcal !== 0) {
+        diario.kcal_hoy = Math.max(0, diario.kcal_hoy + Math.round(deltaKcal));
+        huboCambioDiario = true;
       }
-      const proteinaAgregar = Number(datos.proteina_sumar || datos.proteina_g_sumar);
-      if (proteinaAgregar > 0) {
-        diario.proteina_hoy_g += Math.round(proteinaAgregar);
-        diario.evaluado = false;
-      }
-      if (Number(datos.agua_ml_sumar) > 0) {
-        diario.agua_hoy_ml += Math.round(Number(datos.agua_ml_sumar));
-        diario.evaluado = false;
-      }
-      payloadGuardar.diario = diario;
     }
+
+    if (modulos.proteina.activo) {
+      const deltaProt = Number(datos.proteina_sumar !== undefined ? datos.proteina_sumar : datos.proteina_g_sumar);
+      if (!isNaN(deltaProt) && deltaProt !== 0) {
+        diario.proteina_hoy_g = Math.max(0, diario.proteina_hoy_g + Math.round(deltaProt));
+        huboCambioDiario = true;
+      }
+    }
+
+    if (modulos.agua.activo) {
+      const deltaAgua = Number(datos.agua_ml_sumar);
+      if (!isNaN(deltaAgua) && deltaAgua !== 0) {
+        diario.agua_hoy_ml = Math.max(0, diario.agua_hoy_ml + Math.round(deltaAgua));
+        huboCambioDiario = true;
+      }
+    }
+
+    if (huboCambioDiario) {
+      diario.evaluado = false;
+    }
+
+    // Actualizar memoria de balance por áreas/proyectos (últimos 7 días)
+    const registroAreas = limpiarRegistroAreas7Dias(userData.registro_areas_7d);
+    let areasLista = [];
+    if (Array.isArray(datos.areas)) {
+      areasLista = datos.areas;
+    } else if (typeof datos.area === 'string' && datos.area.trim()) {
+      areasLista = [{ nombre: datos.area.trim(), unidades: Number(datos.unidades) || 1 }];
+    }
+
+    if (areasLista.length > 0) {
+      if (!registroAreas[hoy]) registroAreas[hoy] = {};
+      for (const item of areasLista) {
+        const nombre = (item && item.nombre) ? String(item.nombre).trim().slice(0, 40) : "";
+        const unidades = Number(item && item.unidades !== undefined ? item.unidades : 1);
+        if (!nombre || isNaN(unidades) || unidades === 0) continue;
+
+        const nuevoValor = Math.max(0, (Number(registroAreas[hoy][nombre]) || 0) + unidades);
+        if (nuevoValor === 0) {
+          delete registroAreas[hoy][nombre];
+        } else {
+          registroAreas[hoy][nombre] = Math.round(nuevoValor * 10) / 10;
+        }
+      }
+    }
+
+    const payloadGuardar = {
+      metricas_rendimiento: metricas,
+      diario,
+      registro_areas_7d: registroAreas
+    };
 
     await saveUser(userId, payloadGuardar);
     return metricas;
@@ -421,17 +542,21 @@ async function registrarProgresoDetallado(userId, datos = {}) {
   }
 }
 
-module.exports = { 
-  db, 
-  getUser, 
-  saveUser, 
-  actualizarMemoria, 
-  getAllUsers, 
-  registrarLogro, 
+module.exports = {
+  db,
+  getUser,
+  saveUser,
+  actualizarMemoria,
+  getAllUsers,
+  registrarLogro,
   registrarProgresoDetallado,
   reiniciarContadoresSemanales,
   limpiarUsuariosInactivos,
-  evaluarYCerrarDiaHeldyn,
-  obtenerUsuarioHeldyn,
-  obtenerFechaHoyPeru
+  evaluarYCerrarDiaUsuarios,
+  obtenerFechaHoyPeru,
+  obtenerModulosUsuario,
+  tieneAlgunModuloActivo,
+  obtenerDiarioBase,
+  obtenerResumenBalance7Dias,
+  MODULOS_DEFAULT
 };

@@ -1,34 +1,62 @@
 function generarGraficoProgreso(userData) {
   const m = userData.metricas_rendimiento || {};
+  const modulos = userData.modulos || {};
+
   const cumplidos = m.cumplidos || 0;
   const parciales = m.parciales || 0;
   const fallidos = m.fallidos || 0;
   const totalDias = cumplidos + parciales + fallidos;
 
-  if (totalDias === 0) return null;
+  const porcentaje = totalDias > 0
+    ? Math.round(((cumplidos + (parciales * 0.5)) / totalDias) * 100)
+    : null;
 
-  const porcentaje = Math.round(((cumplidos + (parciales * 0.5)) / totalDias) * 100);
+  // Armamos barras solo para los módulos que el usuario tenga activos y con datos
+  const etiquetas = [];
+  const valores = [];
+  const colores = [];
+
+  if (porcentaje !== null) {
+    etiquetas.push(`Jornadas (${totalDias}d)`);
+    valores.push(porcentaje);
+    colores.push('#3b82f6');
+  }
+
+  const definicionModulos = [
+    { key: 'calorias', label: 'Calorías', ok: m.dias_deficit_ok || 0, fallo: m.dias_deficit_fallo || 0, color: '#10b981' },
+    { key: 'proteina', label: 'Proteína', ok: m.dias_proteina_ok || 0, fallo: m.dias_proteina_fallo || 0, color: '#f59e0b' },
+    { key: 'agua', label: 'Agua', ok: m.dias_agua_ok || 0, fallo: m.dias_agua_fallo || 0, color: '#06b6d4' },
+    { key: 'ejercicio', label: 'Ejercicio', ok: m.dias_ejercicio_ok || 0, fallo: m.dias_ejercicio_fallo || 0, color: '#8b5cf6' },
+    { key: 'bloques', label: 'Enfoque', ok: m.dias_bloques_ok || 0, fallo: m.dias_bloques_fallo || 0, color: '#ec4899' }
+  ];
+
+  let tieneModulosConDatos = false;
+  for (const mod of definicionModulos) {
+    const activo = Boolean(modulos[mod.key] && modulos[mod.key].activo);
+    const total = mod.ok + mod.fallo;
+    if (activo && total > 0) {
+      tieneModulosConDatos = true;
+      etiquetas.push(`${mod.label} (${mod.ok}/${total})`);
+      valores.push(Math.round((mod.ok / total) * 100));
+      colores.push(mod.color);
+    }
+  }
+
+  if (totalDias === 0 && !tieneModulosConDatos) return null;
+
   let configGrafico;
 
-  if (userData.es_heldyn) {
-    // Gráfico de barras horizontales para Modo Heldyn (Consistencia + Hábitos)
-    const defTotal = (m.dias_deficit_ok || 0) + (m.dias_deficit_fallo || 0);
-    const pctDeficit = defTotal > 0 ? Math.round(((m.dias_deficit_ok || 0) / defTotal) * 100) : 0;
-
-    const protTotal = (m.dias_proteina_ok || 0) + (m.dias_proteina_fallo || 0);
-    const pctProteina = protTotal > 0 ? Math.round(((m.dias_proteina_ok || 0) / protTotal) * 100) : 0;
-
-    const aguaTotal = (m.dias_agua_ok || 0) + (m.dias_agua_fallo || 0);
-    const pctAgua = aguaTotal > 0 ? Math.round(((m.dias_agua_ok || 0) / aguaTotal) * 100) : 0;
-
+  if (tieneModulosConDatos) {
+    // Gráfico de barras horizontales con consistencia real + módulos activos
+    const tituloExtra = porcentaje !== null ? `Consistencia: ${porcentaje}%` : 'Módulos Activos';
     configGrafico = {
       type: 'horizontalBar',
       data: {
-        labels: ['Consistencia', 'Déficit 1800', 'Proteína 130g', 'Agua 3L'],
+        labels: etiquetas,
         datasets: [{
           label: '% Cumplimiento',
-          data: [porcentaje, pctDeficit, pctProteina, pctAgua],
-          backgroundColor: ['#3b82f6', '#10b981', '#f59e0b', '#06b6d4'],
+          data: valores,
+          backgroundColor: colores,
           borderRadius: 6
         }]
       },
@@ -36,13 +64,13 @@ function generarGraficoProgreso(userData) {
         legend: { display: false },
         title: {
           display: true,
-          text: `KAIROS AI — Rendimiento (${porcentaje}% Consistencia | Racha: ${m.racha_actual || 0}d)`,
+          text: `KAIROS AI — ${tituloExtra}`,
           fontSize: 15,
           fontColor: '#1f2937'
         },
         scales: {
           xAxes: [{ ticks: { min: 0, max: 100, callback: (v) => v + '%' } }],
-          yAxes: [{ ticks: { fontSize: 13, fontColor: '#111827' } }]
+          yAxes: [{ ticks: { fontSize: 12, fontColor: '#111827' } }]
         },
         plugins: {
           datalabels: {
@@ -57,7 +85,7 @@ function generarGraficoProgreso(userData) {
       }
     };
   } else {
-    // Gráfico de dona limpio para usuarios generales
+    // Gráfico de dona limpio cuando solo usa check-ins de jornada
     configGrafico = {
       type: 'doughnut',
       data: {
@@ -76,7 +104,7 @@ function generarGraficoProgreso(userData) {
         cutoutPercentage: 62,
         title: {
           display: true,
-          text: `KAIROS AI — Consistencia: ${porcentaje}% (Racha: ${m.racha_actual || 0} días)`,
+          text: `KAIROS AI — Consistencia Acumulada (${totalDias} días)`,
           fontSize: 15,
           fontColor: '#1f2937'
         },
