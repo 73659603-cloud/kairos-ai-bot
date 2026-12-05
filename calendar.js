@@ -1,7 +1,7 @@
 const { google } = require('googleapis');
 
-const serviceAccount = process.env.FIREBASE_CREDENTIALS 
-  ? JSON.parse(process.env.FIREBASE_CREDENTIALS) 
+const serviceAccount = process.env.FIREBASE_CREDENTIALS
+  ? JSON.parse(process.env.FIREBASE_CREDENTIALS)
   : null;
 
 // Caché en RAM aprovechando que Oracle mantiene el servidor encendido (30 minutos)
@@ -79,8 +79,8 @@ function obtenerClienteCalendar() {
   if (!serviceAccount) return null;
   if (clienteCalendarSingleton) return clienteCalendarSingleton;
 
-  const privateKey = serviceAccount.private_key 
-    ? serviceAccount.private_key.replace(/\\n/g, '\n') 
+  const privateKey = serviceAccount.private_key
+    ? serviceAccount.private_key.replace(/\\n/g, '\n')
     : null;
 
   const auth = new google.auth.JWT(
@@ -93,7 +93,6 @@ function obtenerClienteCalendar() {
   return clienteCalendarSingleton;
 }
 
-// Limpia la caché en RAM de un correo al instante cuando se crea, edita o elimina un evento
 function invalidarCacheCalendar(correoUsuario) {
   if (!correoUsuario) return;
   const prefijo = correoUsuario.trim().toLowerCase();
@@ -104,7 +103,6 @@ function invalidarCacheCalendar(correoUsuario) {
   }
 }
 
-// Verifica si el correo compartió correctamente su Google Calendar al bot (con 1 reintento automático)
 async function validarPermisoCalendar(correoUsuario) {
   const calendar = obtenerClienteCalendar();
   if (!calendar) return { valido: false, error: "Sin credenciales de servicio." };
@@ -129,7 +127,6 @@ async function validarPermisoCalendar(correoUsuario) {
   return { valido: false, error: ultimoError };
 }
 
-// Busca el ID de un evento por su título y fecha si la IA no tenía el ID exacto a la mano
 async function buscarEventoId(calendar, correoUsuario, tituloBuscar, fechaReferencia) {
   try {
     const baseDate = fechaReferencia ? new Date(normalizarFechaPeru(fechaReferencia)) : new Date();
@@ -153,7 +150,6 @@ async function buscarEventoId(calendar, correoUsuario, tituloBuscar, fechaRefere
   }
 }
 
-// Ejecuta CREAR, EDITAR o ELIMINAR (1 o múltiples eventos en serie) en Google Calendar
 async function agendarEvento(correoUsuario, datosEvento) {
   try {
     const calendar = obtenerClienteCalendar();
@@ -174,7 +170,6 @@ async function agendarEvento(correoUsuario, datosEvento) {
     const operacion = (datosEvento.operacion || 'CREAR').toUpperCase().trim();
     const calId = correoUsuario.trim();
 
-    // 1. OPERACIÓN ELIMINAR EVENTO
     if (operacion === 'ELIMINAR') {
       const eventId = datosEvento.id || await buscarEventoId(calendar, calId, datosEvento.titulo, datosEvento.inicio);
       if (!eventId) throw new Error(`No se encontró el evento "${datosEvento.titulo}" para eliminar.`);
@@ -213,7 +208,6 @@ async function agendarEvento(correoUsuario, datosEvento) {
       recursoEvento.end = { dateTime: fechaFin, timeZone: 'America/Lima' };
     }
 
-    // 2. OPERACIÓN EDITAR EVENTO EXISTENTE
     if (operacion === 'EDITAR') {
       const eventId = datosEvento.id || await buscarEventoId(calendar, calId, datosEvento.titulo_original || datosEvento.titulo, datosEvento.inicio);
       if (eventId) {
@@ -228,7 +222,6 @@ async function agendarEvento(correoUsuario, datosEvento) {
       }
     }
 
-    // 3. OPERACIÓN CREAR EVENTO NUEVO
     const respuesta = await conTimeout(calendar.events.insert({
       calendarId: calId,
       resource: recursoEvento,
@@ -243,16 +236,18 @@ async function agendarEvento(correoUsuario, datosEvento) {
   }
 }
 
-// Lee el calendario con caché en RAM (30 min):
-// - incluirIds = true (para la IA): lee HOY + próximos 2 días en formato compacto para ahorrar tokens
-// - incluirIds = false (para Telegram): lee HOY organizado por Mañana / Tarde / Noche
-async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefresco = false) {
+// Lee el calendario:
+// - incluirIds = true (para la IA): HOY + próximos 2 días con caché RAM (30 min)
+// - incluirIds = false (para Telegram): HOY por Mañana / Tarde / Noche
+// - soloRestantes = true (para /mi_dia): oculta eventos cuya hora de fin ya pasó
+async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefresco = false, soloRestantes = false) {
   try {
     const calId = correoUsuario.trim();
+    const usarCache = !forzarRefresco && !soloRestantes;
     const cacheKey = `${calId.toLowerCase()}_${incluirIds ? 'ia3d' : 'tg1d'}`;
     const ahora = Date.now();
 
-    if (!forzarRefresco && cacheCalendario.has(cacheKey)) {
+    if (usarCache && cacheCalendario.has(cacheKey)) {
       const cached = cacheCalendario.get(cacheKey);
       if (ahora - cached.timestamp < CACHE_TTL_MS) {
         return cached.data;
@@ -294,14 +289,30 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
       timeZone: 'America/Lima'
     }));
 
-    const eventos = res.data.items;
+    let eventos = res.data.items || [];
     let salida = "";
 
-    if (!eventos || eventos.length === 0) {
-      salida = incluirIds
-        ? "Sin bloques agendados para hoy ni los próximos 2 días."
-        : "Hoy no tienes ningún bloque agendado en tu Google Calendar.";
-      cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+    if (soloRestantes && !incluirIds) {
+      eventos = eventos.filter((e) => {
+        if (!e.start.dateTime) return true; // Mantiene eventos de todo el día
+        const finEvento = e.end && e.end.dateTime
+          ? new Date(e.end.dateTime)
+          : new Date(e.start.dateTime);
+        return finEvento.getTime() > ahora;
+      });
+    }
+
+    if (eventos.length === 0) {
+      if (incluirIds) {
+        salida = "Sin bloques agendados para hoy ni los próximos 2 días.";
+      } else if (soloRestantes) {
+        salida = "No te quedan bloques pendientes por el resto de hoy.";
+      } else {
+        salida = "Hoy no tienes ningún bloque agendado en tu Google Calendar.";
+      }
+      if (!soloRestantes) {
+        cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+      }
       return salida;
     }
 
@@ -390,7 +401,9 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
     if (noche.length > 0) secciones.push(`🌙 <b>Noche</b>\n${noche.join("\n\n")}`);
 
     salida = secciones.join("\n\n");
-    cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+    if (!soloRestantes) {
+      cacheCalendario.set(cacheKey, { data: salida, timestamp: ahora });
+    }
     return salida;
   } catch (error) {
     console.error("Error leyendo Calendar:", error.message);

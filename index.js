@@ -53,7 +53,7 @@ const BOT_SERVICE_EMAIL = "firebase-adminsdk-fbsvc@kairos-ai-c1f51.iam.gservicea
 console.log("🤖 KAIROS AI Iniciando (IPv4 prioritario)...");
 
 bot.setMyCommands([
-  { command: 'mi_dia', description: '☀️ Agenda de hoy' },
+  { command: 'mi_dia', description: '☀️ Agenda pendiente de hoy' },
   { command: 'progreso', description: '📊 Tablero de consistencia' },
   { command: 'modulos', description: '🧩 Activar o editar contadores' },
   { command: 'freno', description: '🐢 Modo Día Lento (hoy)' },
@@ -70,7 +70,6 @@ const estadoRegistro = new Map();
 const borradoresPrioridades = new Map();
 const campoEditando = new Map();
 
-// Evita errores de HTML en Telegram cuando el usuario escribe símbolos como "<" o ">"
 function escaparHTML(texto = '') {
   return String(texto)
     .replace(/&/g, '&amp;')
@@ -78,7 +77,6 @@ function escaparHTML(texto = '') {
     .replace(/>/g, '&gt;');
 }
 
-// Mantiene etiquetas seguras (<b>, <i>, <code>) si ya existían, escapando el resto
 function sanitizarHTMLSeguro(texto = '') {
   const marcadores = [];
   let protegido = String(texto).replace(/<\/?(b|i|code)>/gi, (match) => {
@@ -140,7 +138,7 @@ bot.onText(/\/cancelar/, (msg) => {
 });
 
 // =========================================================================
-// 🧩 MENÚ MODULAR DE CONTADORES (/modulos)
+// 🧩 MENÚ MODULAR DE CONTADORES (/modulos — BOTONES O EN 1 SOLO MENSAJE)
 // =========================================================================
 const META_INFO_MODULOS = {
   calorias: { icono: '🔥', nombre: 'Calorías (límite)', unidad: 'kcal', ejemplo: '1800' },
@@ -160,9 +158,8 @@ function construirMensajeModulos(modulos) {
 
   return (
     `🧩 <b>CONTADORES OPCIONALES</b>\n\n` +
-    `<blockquote>Activa solo lo que quieras medir. Si todo está apagado, el bot funciona únicamente como gestor de Calendar y prioridades.</blockquote>\n\n` +
-    `${lineas.join('\n')}\n\n` +
-    `<i>Toca un botón para prender/apagar o cambiar la meta diaria:</i>`
+    `<blockquote>Activa solo lo que quieras medir. Puedes usar los botones uno por uno o configurar todo en un solo mensaje.</blockquote>\n\n` +
+    `${lineas.join('\n')}`
   );
 }
 
@@ -181,7 +178,119 @@ function construirTecladoModulos(modulos) {
       }
     ];
   });
+  filas.push([{ text: "✍️ Configurar todo en 1 mensaje", callback_data: "MOD_RAPIDO" }]);
+  filas.push([{ text: "✅ Listo / Guardar", callback_data: "MOD_CERRAR" }]);
   return { inline_keyboard: filas };
+}
+
+function resumirModulosActivos(modulos) {
+  const activos = Object.keys(META_INFO_MODULOS)
+    .filter(k => modulos[k] && modulos[k].activo)
+    .map(k => `• ${META_INFO_MODULOS[k].icono} <b>${META_INFO_MODULOS[k].nombre.split(' ')[0]}:</b> ${modulos[k].meta} ${META_INFO_MODULOS[k].unidad}`);
+
+  if (activos.length === 0) {
+    return "<i>Sin contadores activos (solo Calendar y prioridades).</i>";
+  }
+  return activos.join("\n");
+}
+
+function parsearModulosEnUnMensaje(textoRaw, modulosActuales) {
+  const limpio = textoRaw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+
+  // Opción para apagar todos de golpe
+  if (/^(ninguno|nada|apagar|apagar todos|ninguna|0)$/.test(limpio)) {
+    const apagados = {};
+    for (const k of Object.keys(META_INFO_MODULOS)) {
+      apagados[k] = { activo: false, meta: modulosActuales[k].meta };
+    }
+    return { valido: true, modulos: apagados };
+  }
+
+  const nuevos = {};
+  for (const k of Object.keys(META_INFO_MODULOS)) {
+    nuevos[k] = { activo: false, meta: modulosActuales[k].meta };
+  }
+
+  let encontrados = 0;
+
+  // Calorías
+  const mCalDespues = limpio.match(/\b(?:calorias?|kcal)\b[^\d,.\n]{0,12}(\d+(?:[.,]\d+)?)/);
+  const mCalAntes = limpio.match(/(\d+(?:[.,]\d+)?)\s*(?:kcal|calorias?)\b/);
+  if (mCalDespues || mCalAntes) {
+    const val = Math.round(Number((mCalDespues ? mCalDespues[1] : mCalAntes[1]).replace(',', '.')));
+    if (val > 0) nuevos.calorias.meta = val;
+    nuevos.calorias.activo = true;
+    encontrados++;
+  } else if (/\b(calorias?|kcal)\b/.test(limpio)) {
+    nuevos.calorias.activo = true;
+    encontrados++;
+  }
+
+  // Proteína
+  const mProtDespues = limpio.match(/\b(?:proteinas?|prot)\b[^\d,.\n]{0,12}(\d+(?:[.,]\d+)?)/);
+  const mProtAntes = limpio.match(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|gramos?)?\s*(?:de\s+)?(?:proteinas?|prot)\b/);
+  if (mProtDespues || mProtAntes) {
+    const val = Math.round(Number((mProtDespues ? mProtDespues[1] : mProtAntes[1]).replace(',', '.')));
+    if (val > 0) nuevos.proteina.meta = val;
+    nuevos.proteina.activo = true;
+    encontrados++;
+  } else if (/\b(proteinas?|prot)\b/.test(limpio)) {
+    nuevos.proteina.activo = true;
+    encontrados++;
+  }
+
+  // Agua (convierte litros a ml automáticamente si el número es <= 15)
+  const mAguaDespues = limpio.match(/\b(?:agua)\b[^\d,.\n]{0,12}(\d+(?:[.,]\d+)?)\s*(ml|l|lt|litros?)?/);
+  const mAguaAntes = limpio.match(/(\d+(?:[.,]\d+)?)\s*(ml|l|lt|litros?)\s*(?:de\s+)?agua\b/);
+  if (mAguaDespues || mAguaAntes) {
+    const rawNum = Number((mAguaDespues ? mAguaDespues[1] : mAguaAntes[1]).replace(',', '.'));
+    const unidad = (mAguaDespues ? mAguaDespues[2] : mAguaAntes[2]) || '';
+    if (rawNum > 0) {
+      const esLitros = unidad.startsWith('l') || rawNum <= 15;
+      nuevos.agua.meta = Math.round(esLitros ? rawNum * 1000 : rawNum);
+    }
+    nuevos.agua.activo = true;
+    encontrados++;
+  } else if (/\bagua\b/.test(limpio)) {
+    nuevos.agua.activo = true;
+    encontrados++;
+  }
+
+  // Ejercicio
+  const mEjerDespues = limpio.match(/\b(?:ejercicio|entrenar|gym|deporte|caminar)\b[^\d,.\n]{0,12}(\d+(?:[.,]\d+)?)/);
+  const mEjerAntes = limpio.match(/(\d+(?:[.,]\d+)?)\s*(?:min|minutos?)\s*(?:de\s+)?(?:ejercicio|entrenar|gym|deporte|caminar)\b/);
+  if (mEjerDespues || mEjerAntes) {
+    const val = Math.round(Number((mEjerDespues ? mEjerDespues[1] : mEjerAntes[1]).replace(',', '.')));
+    if (val > 0) nuevos.ejercicio.meta = val;
+    nuevos.ejercicio.activo = true;
+    encontrados++;
+  } else if (/\b(ejercicio|entrenar|gym|deporte)\b/.test(limpio)) {
+    nuevos.ejercicio.activo = true;
+    encontrados++;
+  }
+
+  // Bloques de enfoque
+  const mBloqDespues = limpio.match(/\b(?:bloques?|enfoque|estudio)\b[^\d,.\n]{0,12}(\d+(?:[.,]\d+)?)/);
+  const mBloqAntes = limpio.match(/(\d+(?:[.,]\d+)?)\s*bloques?\b/);
+  if (mBloqDespues || mBloqAntes) {
+    const val = Math.round(Number((mBloqDespues ? mBloqDespues[1] : mBloqAntes[1]).replace(',', '.')));
+    if (val > 0) nuevos.bloques.meta = val;
+    nuevos.bloques.activo = true;
+    encontrados++;
+  } else if (/\b(bloques?|enfoque)\b/.test(limpio)) {
+    nuevos.bloques.activo = true;
+    encontrados++;
+  }
+
+  if (encontrados === 0) {
+    return { valido: false, modulos: modulosActuales };
+  }
+
+  return { valido: true, modulos: nuevos };
 }
 
 async function enviarMenuModulos(chatId) {
@@ -227,7 +336,7 @@ async function alternarModoFreno(chatId) {
     chatId,
     "🐢 <b>Modo Día Lento activado por hoy</b>\n\n" +
     "<blockquote>• Las tareas secundarias quedan ocultas hasta mañana.\n" +
-    "• Hoy solo cuentan tus mínimos diarios + 1 micro-tarea para no perder el hilo.\n" +
+    "• Hoy solo cuentan tus mínimos diarios + 1 micro-tarea.\n" +
     "• Mañana vuelve a modo normal automáticamente (o usa /freno para desactivarlo antes).</blockquote>",
     { parse_mode: 'HTML' }
   );
@@ -238,7 +347,7 @@ bot.onText(/\/freno/, (msg) => {
 });
 
 // =========================================================================
-// 📊 COMANDO /progreso (CONSISTENCIA REAL + MÓDULOS ACTIVOS + BALANCE 7D)
+// 📊 COMANDO /progreso (LIMPIO, ORDENADO Y SIN NOTAS ACTIVAS)
 // =========================================================================
 async function enviarTableroProgreso(chatId) {
   const userData = await getUser(chatId);
@@ -266,7 +375,6 @@ async function enviarTableroProgreso(chatId) {
     lineaConsistencia = `📈 <b>Consistencia:</b> <code>[${barraVisual}]</code> <b>${porcentaje}%</b> <i>(${totalDias} días)</i>`;
   }
 
-  // Bloque HOY EN VIVO y CONSISTENCIA POR MÓDULO (solo los activos)
   const lineasHoy = [];
   const lineasHistorico = [];
 
@@ -297,10 +405,14 @@ async function enviarTableroProgreso(chatId) {
     ? `\n\n⚡ <b>HOY EN VIVO</b>\n<blockquote>${lineasHoy.join("\n")}</blockquote>`
     : "";
 
-  const lineaPeso = m.peso_actual ? `\n⚖️ <b>Último peso:</b> ${m.peso_actual} kg` : "";
-  const seccionModulos = lineasHistorico.length > 0
-    ? `\n\n🏆 <b>CONSISTENCIA POR MÓDULO</b>\n<blockquote>${lineasHistorico.join("\n")}\n🔻 <b>Retrocesos:</b> ${retrocesos}${lineaPeso}</blockquote>`
-    : `\n\n🏆 <b>REGISTRO GENERAL</b>\n<blockquote>🔻 <b>Retrocesos:</b> ${retrocesos}${lineaPeso}</blockquote>`;
+  const extrasHistorico = [];
+  if (retrocesos > 0) extrasHistorico.push(`🔻 <b>Retrocesos:</b> ${retrocesos}`);
+  if (m.peso_actual) extrasHistorico.push(`⚖️ <b>Peso actual:</b> ${m.peso_actual} kg`);
+
+  const contenidoModulos = [...lineasHistorico, ...extrasHistorico];
+  const seccionModulos = contenidoModulos.length > 0
+    ? `\n\n🏆 <b>HISTÓRICO POR MÓDULO</b>\n<blockquote>${contenidoModulos.join("\n")}</blockquote>`
+    : "";
 
   const balance7d = obtenerResumenBalance7Dias(userData.registro_areas_7d);
   const tieneBalance = !balance7d.startsWith("Sin actividad");
@@ -308,22 +420,13 @@ async function enviarTableroProgreso(chatId) {
     ? `\n\n⚖️ <b>BALANCE (ÚLTIMOS 7 DÍAS)</b>\n<blockquote>${escaparHTML(balance7d)}</blockquote>`
     : "";
 
-  const bitacoraCruda = (userData.resumen_memoria || "").trim();
-  const tieneBitacora = bitacoraCruda && !["Cuenta configurada.", "Sin notas activas.", "Sin resumen previo."].includes(bitacoraCruda);
-  const bloqueBitacora = tieneBitacora
-    ? `\n\n📝 <b>Notas activas</b>\n<blockquote>${escaparHTML(bitacoraCruda).split("|").map(i => `• ${i.trim()}`).join("\n")}</blockquote>`
-    : "";
-
   const textoEnviar =
     `📊 <b>TABLERO DE CONSISTENCIA</b>\n\n` +
-    `<blockquote>${lineaConsistencia}\n\n` +
-    `✅ <b>Jornadas al 100%:</b> ${cumplidos}\n` +
-    `⚠️ <b>Parciales:</b> ${parciales}\n` +
-    `❌ <b>Fallidas:</b> ${fallidos}</blockquote>` +
+    `<blockquote>${lineaConsistencia}\n` +
+    `✅ ${cumplidos} al 100%  |  ⚠️ ${parciales} parciales  |  ❌ ${fallidos} fallidos</blockquote>` +
     `${seccionHoy}` +
     `${seccionModulos}` +
-    `${seccionBalance}` +
-    `${bloqueBitacora}`;
+    `${seccionBalance}`;
 
   if (typeof generarGraficoProgreso === 'function') {
     try {
@@ -340,7 +443,7 @@ async function enviarTableroProgreso(chatId) {
     parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [
-        [{ text: "🧩 Configurar contadores (/modulos)", callback_data: "ABRIR_MODULOS" }]
+        [{ text: "🧩 Configurar contadores", callback_data: "ABRIR_MODULOS" }]
       ]
     }
   });
@@ -351,24 +454,27 @@ bot.onText(/\/progreso/, (msg) => {
 });
 
 // =========================================================================
-// 📘 COMANDO /guia
+// 📘 COMANDO /guia (ACTUALIZADA CON TODOS LOS FLUJOS)
 // =========================================================================
 function enviarGuiaUso(chatId) {
   const textoGuia =
     `📘 <b>GUÍA RÁPIDA — KAIROS AI</b>\n\n` +
-    `📅 <b>1. Google Calendar por voz, texto o foto</b>\n` +
+    `📅 <b>1. Google Calendar (voz, texto o foto)</b>\n` +
     `<blockquote>• <i>"Agenda estudiar mañana de 4pm a 6pm"</i>\n` +
     `• <i>"Mueve mi reunión de hoy a las 7pm"</i>\n` +
     `• <i>"Elimina el bloque de repaso"</i></blockquote>\n\n` +
     `🧩 <b>2. Contadores opcionales (/modulos)</b>\n` +
-    `<blockquote>Activa solo lo que quieras seguir (calorías, proteína, agua, ejercicio o bloques) y define tus metas. Si te equivocas al registrar, puedes corregir restando: <i>"réstame 200 kcal"</i>.</blockquote>\n\n` +
+    `<blockquote>Activa solo lo que quieras medir (calorías, proteína, agua, ejercicio o bloques) usando los botones o escribiendo todo en 1 mensaje (ej. <i>"Calorías 1800, Agua 3L"</i>).\n` +
+    `Si te equivocas al registrar, corrige restando: <i>"réstame 200 kcal"</i>.</blockquote>\n\n` +
     `🎯 <b>3. Prioridades y balance (/prioridades)</b>\n` +
-    `<blockquote>Puedes editarlas por menú o hablando natural: <i>"Agrega Portafolio 35% a mis prioridades"</i>. El bot recuerda en qué áreas avanzaste los últimos 7 días para avisarte si descuidaste alguna.</blockquote>\n\n` +
+    `<blockquote>Configúralas con la <b>Plantilla rápida</b>, texto libre, editor paso a paso o hablando natural (ej. <i>"Agrega Portafolio 35%"</i>).\n` +
+    `El bot recuerda tus avances de los últimos 7 días para detectar desbalances y respeta tus bloques de energía.</blockquote>\n\n` +
     `⚙️ <b>4. Comandos clave</b>\n` +
-    `<blockquote>• /mi_dia — Agenda de hoy\n` +
-    `• /progreso — Consistencia real acumulada\n` +
-    `• /freno — Modo Día Lento (solo mínimos hoy)\n` +
-    `• /pausa y /procesar — Acumular varios mensajes\n` +
+    `<blockquote>• /mi_dia — Eventos pendientes del resto de hoy\n` +
+    `• /progreso — Consistencia acumulada y balance 7 días\n` +
+    `• /freno — Modo Día Lento (solo mínimos por hoy)\n` +
+    `• /pausa y /procesar — Acumular varios mensajes seguidos\n` +
+    `• /probar_quizz — Cierre de jornada\n` +
     `• /cancelar — Detener cualquier proceso</blockquote>`;
 
   bot.sendMessage(chatId, textoGuia, {
@@ -407,16 +513,16 @@ bot.onText(/\/procesar/, async (msg) => {
 });
 
 // =========================================================================
-// 🎯 EDITOR FLEXIBLE DE PRIORIDADES (/prioridades)
+// 🎯 EDITOR FLEXIBLE DE PRIORIDADES (/prioridades — PLANTILLA, LIBRE O PASO A PASO)
 // =========================================================================
 function obtenerTextoCuadroPrioridades(datos) {
   return (
-    `🎯 <b>EDITOR DE PRIORIDADES (OPCIONAL)</b>\n\n` +
-    `<blockquote>🔒 <b>No negociables diarios:</b> ${escaparHTML(datos.no_negociables) || '<i>(Vacío)</i>'}\n` +
+    `🎯 <b>EDITOR DE PRIORIDADES</b>\n\n` +
+    `<blockquote>🔒 <b>No negociables:</b> ${escaparHTML(datos.no_negociables) || '<i>(Vacío)</i>'}\n` +
     `📌 <b>Proyectos / pesos (%):</b> ${escaparHTML(datos.proyectos) || '<i>(Vacío)</i>'}\n` +
     `⚡ <b>Bloques de energía:</b> ${escaparHTML(datos.energia) || '<i>(Vacío)</i>'}\n` +
-    `⏰ <b>Horario fijo ocupado:</b> ${escaparHTML(datos.horario) || '<i>(Vacío)</i>'}\n` +
-    `⏳ <b>Obstáculo principal:</b> ${escaparHTML(datos.problema) || '<i>(Vacío)</i>'}</blockquote>`
+    `⏰ <b>Horario fijo:</b> ${escaparHTML(datos.horario) || '<i>(Vacío)</i>'}\n` +
+    `⏳ <b>Obstáculo:</b> ${escaparHTML(datos.problema) || '<i>(Vacío)</i>'}</blockquote>`
   );
 }
 
@@ -438,7 +544,7 @@ function obtenerTecladoPrioridades() {
         { text: "✅ Guardar Prioridades", callback_data: "PRIO_GUARDAR" }
       ],
       [
-        { text: "⏭️ Omitir por ahora", callback_data: "PRIO_OMITIR" }
+        { text: "❌ Cerrar", callback_data: "CERRAR_MENU" }
       ]
     ]
   };
@@ -478,14 +584,20 @@ bot.onText(/\/prioridades/, async (msg) => {
     chatId,
     `🎯 <b>TUS PRIORIDADES ACTUALES</b>\n\n` +
     `<blockquote>${textoMostrar}</blockquote>\n\n` +
-    `💡 <i>También puedes editarlas escribiendo en el chat (ej. "Agrega Portafolio 35% a mis prioridades").</i>`,
+    `💡 <i>También puedes modificarlas hablando normal en el chat (ej. "Agrega Leer 10% a mis prioridades").</i>`,
     {
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: [
-          [{ text: "✍️ Escribir o pegar texto libre", callback_data: "PRIO_LIBRE" }],
-          [{ text: "🧩 Editor paso a paso", callback_data: "ABRIR_EDITOR_PRIO" }],
-          [{ text: "🗑️ Limpiar prioridades", callback_data: "PRIO_LIMPIAR" }]
+          [{ text: "📋 Plantilla rápida (copiar y editar)", callback_data: "PRIO_PLANTILLA" }],
+          [
+            { text: "✍️ Texto libre", callback_data: "PRIO_LIBRE" },
+            { text: "🧩 Paso a paso", callback_data: "ABRIR_EDITOR_PRIO" }
+          ],
+          [
+            { text: "🗑️ Limpiar", callback_data: "PRIO_LIMPIAR" },
+            { text: "✅ Cerrar", callback_data: "CERRAR_MENU" }
+          ]
         ]
       }
     }
@@ -541,6 +653,16 @@ bot.onText(/\/start/, async (msg) => {
 bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
   const data = query.data;
+
+  if (data === 'CERRAR_MENU') {
+    campoEditando.delete(chatId);
+    await bot.answerCallbackQuery(query.id, { text: "Cerrado" });
+    bot.editMessageReplyMarkup(
+      { inline_keyboard: [] },
+      { chat_id: chatId, message_id: query.message.message_id }
+    ).catch(() => {});
+    return;
+  }
 
   if (data === 'REINICIAR_CUENTA_CERO') {
     await bot.answerCallbackQuery(query.id);
@@ -611,11 +733,51 @@ bot.on('callback_query', async (query) => {
     );
   }
 
+  if (data === 'MOD_RAPIDO') {
+    campoEditando.set(chatId, { tipo: 'MODULO_RAPIDO' });
+    await bot.answerCallbackQuery(query.id);
+    return bot.sendMessage(
+      chatId,
+      "✍️ <b>Configura tus contadores en 1 mensaje</b>\n\n" +
+      "<blockquote>Escribe los que quieras activar con su meta (los que no menciones se apagan, o escribe <code>ninguno</code> para apagar todos).\n\n" +
+      "📌 <b>Ejemplo:</b> <code>Calorías 1800, Agua 3L, Ejercicio 30</code>\n" +
+      "📋 <b>Disponibles:</b> calorías, proteína, agua, ejercicio, bloques</blockquote>",
+      { parse_mode: 'HTML' }
+    );
+  }
+
+  if (data === 'MOD_CERRAR') {
+    campoEditando.delete(chatId);
+    const userData = await getUser(chatId);
+    const modulos = obtenerModulosUsuario(userData || {});
+    await bot.answerCallbackQuery(query.id, { text: "Guardado" });
+    bot.editMessageText(
+      `✅ <b>Contadores guardados</b>\n\n<blockquote>${resumirModulosActivos(modulos)}</blockquote>`,
+      {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        parse_mode: 'HTML'
+      }
+    ).catch(() => {});
+    return;
+  }
+
   // --- BOTONES DE /prioridades ---
   if (data === 'ABRIR_EDITOR_PRIO') {
     await bot.answerCallbackQuery(query.id);
     abrirCuadroPrioridades(chatId);
     return;
+  }
+
+  if (data === 'PRIO_PLANTILLA') {
+    campoEditando.set(chatId, { tipo: 'PRIORIDAD_LIBRE' });
+    await bot.answerCallbackQuery(query.id);
+    return bot.sendMessage(
+      chatId,
+      "📋 <b>Toca la plantilla para copiarla, edítala y envíala en un solo mensaje:</b>\n\n" +
+      "<code>No negociables diarios:\n- \n\nProyectos / hábitos (% o frecuencia):\n- Proyecto 1 (40%)\n- Proyecto 2 (30%)\n- Hábito (2x semana, 10%)\n\nBloques de energía:\n- Mañanas: \n- Tardes: </code>",
+      { parse_mode: 'HTML' }
+    );
   }
 
   if (data === 'PRIO_LIBRE') {
@@ -624,7 +786,7 @@ bot.on('callback_query', async (query) => {
     return bot.sendMessage(
       chatId,
       "✍️ <b>Envía tus prioridades en un solo mensaje</b>\n\n" +
-      "<blockquote>Puedes poner no negociables, proyectos con % o frecuencia semanal, y tus bloques de energía (ej. PC en mañanas, salir en tardes).</blockquote>",
+      "<blockquote>Puedes poner no negociables, proyectos con % o frecuencia semanal, y tus bloques de energía.</blockquote>",
       { parse_mode: 'HTML' }
     );
   }
@@ -816,7 +978,7 @@ bot.on('callback_query', async (query) => {
   }
 
   if (data === 'PRIO_GUARDAR') {
-    await bot.answerCallbackQuery(query.id, { text: "Guardando..." });
+    await bot.answerCallbackQuery(query.id, { text: "Guardado" });
     const datos = borradoresPrioridades.get(chatId) || {};
     const bloques = [];
     if (datos.no_negociables) bloques.push(`🔒 <b>No negociables:</b> ${escaparHTML(datos.no_negociables)}`);
@@ -836,19 +998,16 @@ bot.on('callback_query', async (query) => {
       resumen_memoria: (usuarioPrevio && usuarioPrevio.resumen_memoria) ? usuarioPrevio.resumen_memoria : "Sin notas activas."
     });
 
+    bot.editMessageReplyMarkup(
+      { inline_keyboard: [] },
+      { chat_id: chatId, message_id: query.message.message_id }
+    ).catch(() => {});
+
     borradoresPrioridades.delete(chatId);
     estadoRegistro.delete(chatId);
     campoEditando.delete(chatId);
 
-    bot.sendMessage(
-      chatId,
-      "✅ <b>Prioridades guardadas</b>\n\n" +
-      "<blockquote>• Ya puedes pedirme organizar tu día o editarlas por mensaje natural.\n" +
-      "• Usa /modulos si quieres activar contadores diarios.\n" +
-      "• Usa /progreso para ver tu consistencia real.</blockquote>",
-      { parse_mode: 'HTML' }
-    );
-    return;
+    return bot.sendMessage(chatId, "✅ <b>Prioridades guardadas correctamente.</b>", { parse_mode: 'HTML' });
   }
 
   // --- BOTONES DEL QUIZZ NOCTURNO ---
@@ -857,7 +1016,7 @@ bot.on('callback_query', async (query) => {
     const metricas = await registrarLogro(chatId, resultado);
     const userData = await getUser(chatId);
     const agendaHoy = (userData && userData.calendar_email)
-      ? await leerCalendarioDia(userData.calendar_email, false, true)
+      ? await leerCalendarioDia(userData.calendar_email, false, true, false)
       : "Sin eventos registrados hoy";
 
     await bot.answerCallbackQuery(query.id, { text: "Registrado" });
@@ -878,8 +1037,7 @@ bot.on('callback_query', async (query) => {
           chatId,
           `📊 <b>Cierre Registrado</b>\n\n` +
           `<blockquote>📈 <b>Consistencia acumulada:</b> ${pct}% (${total} días)\n` +
-          `✅ <b>Al 100%:</b> ${metricas.cumplidos} | ⚠️ <b>Parciales:</b> ${metricas.parciales} | ❌ <b>Fallidos:</b> ${metricas.fallidos}</blockquote>\n\n` +
-          `Usa /progreso para ver tu tablero completo.`,
+          `✅ ${metricas.cumplidos} al 100%  |  ⚠️ ${metricas.parciales} parciales  |  ❌ ${metricas.fallidos} fallidos</blockquote>`,
           { parse_mode: 'HTML' }
         );
       }
@@ -923,12 +1081,7 @@ bot.on('message', async (msg) => {
 
     if (edicion.tipo === 'PRIORIDAD_LIBRE') {
       await saveUser(chatId, { prioridades_texto: texto.trim() });
-      return bot.sendMessage(
-        chatId,
-        "✅ <b>Prioridades actualizadas</b>\n\n" +
-        `<blockquote>${escaparHTML(texto.trim())}</blockquote>`,
-        { parse_mode: 'HTML' }
-      );
+      return bot.sendMessage(chatId, "✅ <b>Prioridades guardadas correctamente.</b>", { parse_mode: 'HTML' });
     }
 
     if (edicion.tipo === 'MODULO_META') {
@@ -947,10 +1100,39 @@ bot.on('message', async (msg) => {
 
       await bot.sendMessage(
         chatId,
-        `✅ Meta de <b>${info.nombre}</b> actualizada a <b>${Math.round(valor)} ${info.unidad}</b> (activado).`,
+        `✅ Meta de <b>${info.nombre}</b> guardada en <b>${Math.round(valor)} ${info.unidad}</b>.`,
         { parse_mode: 'HTML' }
       );
       return enviarMenuModulos(chatId);
+    }
+
+    if (edicion.tipo === 'MODULO_RAPIDO') {
+      const userData = await getUser(chatId);
+      const modulosActuales = obtenerModulosUsuario(userData);
+      const resultado = parsearModulosEnUnMensaje(texto, modulosActuales);
+
+      if (!resultado.valido) {
+        campoEditando.set(chatId, edicion);
+        return bot.sendMessage(
+          chatId,
+          "⚠️ No reconocí ningún contador. Escribe algo como <code>Calorías 1800, Agua 3L</code> (o <code>ninguno</code> para apagar todos):",
+          { parse_mode: 'HTML' }
+        );
+      }
+
+      await saveUser(chatId, { modulos: resultado.modulos });
+      return bot.sendMessage(
+        chatId,
+        `✅ <b>Contadores guardados</b>\n\n<blockquote>${resumirModulosActivos(resultado.modulos)}</blockquote>`,
+        {
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: "🧩 Editar contadores", callback_data: "ABRIR_MODULOS" }]
+            ]
+          }
+        }
+      );
     }
   }
 
@@ -1030,7 +1212,7 @@ bot.on('message', async (msg) => {
         reply_markup: {
           inline_keyboard: [
             [{ text: "🧩 Elegir contadores (Opcional)", callback_data: "ABRIR_MODULOS" }],
-            [{ text: "🎯 Configurar prioridades (Opcional)", callback_data: "ABRIR_EDITOR_PRIO" }],
+            [{ text: "🎯 Configurar prioridades (Opcional)", callback_data: "PRIO_PLANTILLA" }],
             [{ text: "⏭️ Empezar ahora", callback_data: "PRIO_OMITIR" }]
           ]
         }
@@ -1049,15 +1231,8 @@ bot.on('message', async (msg) => {
 });
 
 // =========================================================================
-// ☀️ REPORTE MATUTINO /mi_dia, 🌙 QUIZZ (8:30 PM), 📊 SEMANAL (DOM 9 PM)
+// ☀️ REPORTE MATUTINO /mi_dia (SOLO EVENTOS PENDIENTES, SIN BLOQUE ENFOQUE)
 // =========================================================================
-function obtenerFocoCompacto(prioridadesTexto = '') {
-  const limpio = prioridadesTexto.split('⚠️ REGLA ESPECIAL')[0].trim();
-  const bloques = limpio.split(/\n\n+/).map(b => b.trim()).filter(Boolean);
-  if (bloques.length === 0) return "<i>Sin prioridades configuradas (usa /prioridades si deseas).</i>";
-  return sanitizarHTMLSeguro(bloques.slice(0, 2).join("\n\n"));
-}
-
 async function enviarResumenMatutino(chatId) {
   try {
     const userData = await getUser(chatId);
@@ -1068,7 +1243,7 @@ async function enviarResumenMatutino(chatId) {
 
     const [agendaHoy, lineaClima] = await Promise.all([
       userData.calendar_email
-        ? leerCalendarioDia(userData.calendar_email, false, true)
+        ? leerCalendarioDia(userData.calendar_email, false, true, true)
         : Promise.resolve("Sin calendario conectado."),
       obtenerClimaRapido()
     ]);
@@ -1085,18 +1260,12 @@ async function enviarResumenMatutino(chatId) {
       ? `🐢 <b>Modo Día Lento activo:</b> hoy solo mínimos diarios + 1 micro-tarea.\n\n`
       : "";
 
-    const focoTexto = modoFreno
-      ? "<i>Tareas secundarias ocultas por hoy. Enfócate en tus mínimos diarios.</i>"
-      : obtenerFocoCompacto(userData.prioridades_texto);
-
     const mensajeManana =
       `☀️ <b>MI DÍA — ${fechaCapitalizada}</b>\n\n` +
       `${avisoFreno}` +
       `${lineaClima}` +
-      `📅 <b>Agenda de hoy</b>\n` +
+      `📅 <b>Agenda pendiente de hoy</b>\n` +
       `<blockquote>${agendaHoy}</blockquote>\n\n` +
-      `🎯 <b>Enfoque</b>\n` +
-      `<blockquote>${focoTexto}</blockquote>\n\n` +
       `🎙️ <i>Envía un audio o texto si quieres organizar o ajustar tu día.</i>`;
 
     await bot.sendMessage(chatId, mensajeManana, {
@@ -1114,7 +1283,7 @@ async function enviarResumenMatutino(chatId) {
     await actualizarMemoria(
       chatId,
       "[Reporte Matutino]",
-      `Agenda del día:\n${agendaHoy.replace(/<[^>]*>/g, '')}`
+      `Agenda pendiente:\n${agendaHoy.replace(/<[^>]*>/g, '')}`
     );
   } catch (err) {
     console.error(`Error enviando resumen matutino a ${chatId}:`, err.message);
@@ -1127,7 +1296,7 @@ async function enviarQuizzNocturno(chatId) {
     if (!userData || !userData.registrado) return;
 
     const agendaHoy = userData.calendar_email
-      ? await leerCalendarioDia(userData.calendar_email, false, true)
+      ? await leerCalendarioDia(userData.calendar_email, false, true, false)
       : "Sin calendario conectado.";
 
     const modulos = obtenerModulosUsuario(userData);
@@ -1203,10 +1372,8 @@ async function enviarResumenSemanal(chatId) {
     await bot.sendMessage(
       chatId,
       `📅 <b>RESUMEN SEMANAL — KAIROS AI</b>\n\n` +
-      `<blockquote>📈 <b>Consistencia semanal:</b> <b>${pctSem}%</b> <i>(${totalSem} cierres)</i>\n\n` +
-      `✅ <b>Al 100%:</b> ${sCump}\n` +
-      `⚠️ <b>Parciales:</b> ${sParc}\n` +
-      `❌ <b>Fallidos:</b> ${sFall}</blockquote>` +
+      `<blockquote>📈 <b>Consistencia semanal:</b> <b>${pctSem}%</b> <i>(${totalSem} cierres)</i>\n` +
+      `✅ ${sCump} al 100%  |  ⚠️ ${sParc} parciales  |  ❌ ${sFall} fallidos</blockquote>` +
       `${bloqueBalance}\n\n` +
       `💡 <i>Usa /progreso para ver tu acumulado histórico.</i>`,
       { parse_mode: 'HTML' }
