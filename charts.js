@@ -11,7 +11,6 @@ function generarGraficoProgreso(userData) {
     ? Math.round(((cumplidos + (parciales * 0.5)) / totalDias) * 100)
     : null;
 
-  // Armamos barras solo para los módulos que el usuario tenga activos y con datos
   const etiquetas = [];
   const valores = [];
   const colores = [];
@@ -22,11 +21,16 @@ function generarGraficoProgreso(userData) {
     colores.push('#3b82f6');
   }
 
+  const calOk = m.dias_calorias_ok ?? m.dias_deficit_ok ?? 0;
+  const calFallo = m.dias_calorias_fallo ?? m.dias_deficit_fallo ?? 0;
+
   const definicionModulos = [
-    { key: 'calorias', label: 'Calorías', ok: m.dias_deficit_ok || 0, fallo: m.dias_deficit_fallo || 0, color: '#10b981' },
+    { key: 'calorias', label: 'Calorías', ok: calOk, fallo: calFallo, color: '#10b981' },
     { key: 'proteina', label: 'Proteína', ok: m.dias_proteina_ok || 0, fallo: m.dias_proteina_fallo || 0, color: '#f59e0b' },
     { key: 'agua', label: 'Agua', ok: m.dias_agua_ok || 0, fallo: m.dias_agua_fallo || 0, color: '#06b6d4' },
     { key: 'ejercicio', label: 'Ejercicio', ok: m.dias_ejercicio_ok || 0, fallo: m.dias_ejercicio_fallo || 0, color: '#8b5cf6' },
+    { key: 'sueno', label: 'Sueño', ok: m.dias_sueno_ok || 0, fallo: m.dias_sueno_fallo || 0, color: '#6366f1' },
+    { key: 'lectura', label: 'Lectura', ok: m.dias_lectura_ok || 0, fallo: m.dias_lectura_fallo || 0, color: '#14b8a6' },
     { key: 'bloques', label: 'Enfoque', ok: m.dias_bloques_ok || 0, fallo: m.dias_bloques_fallo || 0, color: '#ec4899' }
   ];
 
@@ -47,8 +51,7 @@ function generarGraficoProgreso(userData) {
   let configGrafico;
 
   if (tieneModulosConDatos) {
-    // Gráfico de barras horizontales con consistencia real + módulos activos
-    const tituloExtra = porcentaje !== null ? `Consistencia: ${porcentaje}%` : 'Módulos Activos';
+    const tituloExtra = porcentaje !== null ? `Consistencia: ${porcentaje}%` : 'Hábitos Activos';
     configGrafico = {
       type: 'horizontalBar',
       data: {
@@ -85,7 +88,6 @@ function generarGraficoProgreso(userData) {
       }
     };
   } else {
-    // Gráfico de dona limpio cuando solo usa check-ins de jornada
     configGrafico = {
       type: 'doughnut',
       data: {

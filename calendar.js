@@ -4,12 +4,10 @@ const serviceAccount = process.env.FIREBASE_CREDENTIALS
   ? JSON.parse(process.env.FIREBASE_CREDENTIALS)
   : null;
 
-// Caché en RAM aprovechando que Oracle mantiene el servidor encendido (30 minutos)
 const cacheCalendario = new Map();
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CALENDAR_TIMEOUT_MS = 12000;
 
-// Cliente JWT reutilizable en RAM (Singleton) para ahorrar latencia en cada operación
 let clienteCalendarSingleton = null;
 
 function conTimeout(promesa, ms = CALENDAR_TIMEOUT_MS, mensaje = "Tiempo de espera agotado en Google Calendar") {
@@ -236,10 +234,6 @@ async function agendarEvento(correoUsuario, datosEvento) {
   }
 }
 
-// Lee el calendario:
-// - incluirIds = true (para la IA): HOY + próximos 2 días con caché RAM (30 min)
-// - incluirIds = false (para Telegram): HOY por Mañana / Tarde / Noche
-// - soloRestantes = true (para /mi_dia): oculta eventos cuya hora de fin ya pasó
 async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefresco = false, soloRestantes = false) {
   try {
     const calId = correoUsuario.trim();
@@ -294,7 +288,7 @@ async function leerCalendarioDia(correoUsuario, incluirIds = false, forzarRefres
 
     if (soloRestantes && !incluirIds) {
       eventos = eventos.filter((e) => {
-        if (!e.start.dateTime) return true; // Mantiene eventos de todo el día
+        if (!e.start.dateTime) return true; 
         const finEvento = e.end && e.end.dateTime
           ? new Date(e.end.dateTime)
           : new Date(e.start.dateTime);

@@ -13,7 +13,7 @@ const {
   obtenerResumenBalance7Dias
 } = require("./firebase");
 
-// Cascada estricta con los 4 modelos gratuitos vigentes
+// Cascada de modelos gratuitos con respaldo automático
 const MODELOS_CASCADA = [
   "gemini-4-hydrogen",
   "gemini-3.8-flash",
@@ -23,10 +23,10 @@ const MODELOS_CASCADA = [
 
 const TIMEOUT_MODELO_MS = 18000;
 const TIMEOUT_VALIDACION_MS = 10000;
+const STICKY_MODEL_TTL_MS = 10 * 60 * 1000;
 
 let ultimoModeloExitoso = null;
 let timestampModeloExitoso = 0;
-const STICKY_MODEL_TTL_MS = 10 * 60 * 1000;
 
 function conTimeout(promesa, ms, etiqueta) {
   return Promise.race([
@@ -131,7 +131,7 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
   const eventosCalendar = userData.calendar_email
     ? await leerCalendarioDia(userData.calendar_email, true)
     : "Sin correo de calendario configurado.";
-  console.log(`⏱️ Calendar leído en ${Date.now() - tCal} ms`);
+  console.log(`Calendar leído en ${Date.now() - tCal} ms`);
 
   const ahoraPeru = new Date().toLocaleString("es-PE", {
     timeZone: "America/Lima",
@@ -143,7 +143,6 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     ? historial.map(h => `Usuario: ${h.usuario}\nKAIROS AI: ${h.kairos}`).join("\n---\n")
     : "Inicio de la conversación.";
 
-  // Consistencia acumulada real (sin rachas frágiles)
   const cumplidos = m.cumplidos || 0;
   const parciales = m.parciales || 0;
   const fallidos = m.fallidos || 0;
@@ -160,12 +159,13 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     bloqueMetricas += `\n• Último peso registrado: ${m.peso_actual} kg`;
   }
 
-  // Estado de hoy y consistencia de módulos activos
   const diario = obtenerDiarioBase(userData.diario);
   const lineasEnVivo = [];
+  const calOk = m.dias_calorias_ok ?? m.dias_deficit_ok ?? 0;
+  const calFallo = m.dias_calorias_fallo ?? m.dias_deficit_fallo ?? 0;
 
   if (modulos.calorias.activo) {
-    lineasEnVivo.push(`• Calorías hoy: ${diario.kcal_hoy} / ${modulos.calorias.meta} kcal | Histórico: ${formatearRatio(m.dias_deficit_ok, m.dias_deficit_fallo)}`);
+    lineasEnVivo.push(`• Calorías hoy: ${diario.kcal_hoy} kcal (rango: ${modulos.calorias.min}–${modulos.calorias.max} kcal) | Histórico: ${formatearRatio(calOk, calFallo)}`);
   }
   if (modulos.proteina.activo) {
     lineasEnVivo.push(`• Proteína hoy: ${diario.proteina_hoy_g} / ${modulos.proteina.meta} g | Histórico: ${formatearRatio(m.dias_proteina_ok, m.dias_proteina_fallo)}`);
@@ -174,14 +174,20 @@ async function procesarConIA(apiKeyUsuario, itemsAgrupados, userData) {
     lineasEnVivo.push(`• Agua hoy: ${diario.agua_hoy_ml} / ${modulos.agua.meta} ml | Histórico: ${formatearRatio(m.dias_agua_ok, m.dias_agua_fallo)}`);
   }
   if (modulos.ejercicio.activo) {
-    lineasEnVivo.push(`• Ejercicio hoy: ${diario.ejercicio_hoy_min} / ${modulos.ejercicio.meta} min (Total acumulado: ${m.minutos_ejercicio || 0} min) | Histórico: ${formatearRatio(m.dias_ejercicio_ok, m.dias_ejercicio_fallo)}`);
+    lineasEnVivo.push(`• Ejercicio hoy: ${diario.ejercicio_hoy_min} / ${modulos.ejercicio.meta} min (Total: ${m.minutos_ejercicio || 0} min) | Histórico: ${formatearRatio(m.dias_ejercicio_ok, m.dias_ejercicio_fallo)}`);
+  }
+  if (modulos.sueno.activo) {
+    lineasEnVivo.push(`• Sueño hoy: ${diario.sueno_hoy_h} / ${modulos.sueno.meta} h | Histórico: ${formatearRatio(m.dias_sueno_ok, m.dias_sueno_fallo)}`);
+  }
+  if (modulos.lectura.activo) {
+    lineasEnVivo.push(`• Lectura hoy: ${diario.lectura_hoy_min} / ${modulos.lectura.meta} min (Total: ${m.minutos_lectura || 0} min) | Histórico: ${formatearRatio(m.dias_lectura_ok, m.dias_lectura_fallo)}`);
   }
   if (modulos.bloques.activo) {
-    lineasEnVivo.push(`• Bloques de enfoque hoy: ${diario.bloques_hoy} / ${modulos.bloques.meta} (Total acumulado: ${m.bloques_estudio || 0}) | Histórico: ${formatearRatio(m.dias_bloques_ok, m.dias_bloques_fallo)}`);
+    lineasEnVivo.push(`• Bloques de enfoque hoy: ${diario.bloques_hoy} / ${modulos.bloques.meta} (Total: ${m.bloques_estudio || 0}) | Histórico: ${formatearRatio(m.dias_bloques_ok, m.dias_bloques_fallo)}`);
   }
 
   if (lineasEnVivo.length > 0) {
-    bloqueMetricas += `\n\n=== ESTADO DE HOY EN VIVO (SUMA EXACTA DE FIREBASE) ===\n${lineasEnVivo.join("\n")}`;
+    bloqueMetricas += `\n\n=== ESTADO DE HOY EN VIVO (FIREBASE) ===\n${lineasEnVivo.join("\n")}`;
   }
 
   const resumenBalance = obtenerResumenBalance7Dias(userData.registro_areas_7d);
@@ -196,7 +202,7 @@ ${reglasBase}
 ${tienePrioridades ? reglasConPrioridades : ""}
 ${modoFrenoActivo ? reglasModoFreno : ""}
 ${reglasModulos}
-=== FECHA Y HORA EXACTA ACTUAL (PERÚ) ===
+=== FECHA Y HORA ACTUAL (PERÚ) ===
 Hoy es: ${ahoraPeru}
 
 === AGENDA REAL DE SU GOOGLE CALENDAR (HOY Y PRÓXIMOS 2 DÍAS, CON IDs) ===
@@ -205,13 +211,13 @@ ${seccionPrioridades}
 === HISTORIAL DE BALANCE (ÚLTIMOS 7 DÍAS) ===
 ${resumenBalance}
 
-=== MÉTRICAS REALES ACUMULADAS EN FIREBASE ===
+=== MÉTRICAS ACUMULADAS EN FIREBASE ===
 ${bloqueMetricas}
 
-=== BITÁCORA DEL DÍA Y MEMORIA ACTIVA (FIREBASE) ===
+=== BITÁCORA Y MEMORIA ACTIVA ===
 ${resumenMemoria}
 
-=== HISTORIAL RECIENTE DE LA CONVERSACIÓN ===
+=== HISTORIAL RECIENTE ===
 ${textoHistorial}
 
 === NUEVO MENSAJE / AUDIO / IMAGEN DEL USUARIO ===
@@ -226,7 +232,6 @@ ${mensajeActual}
   for (const nombreModelo of ordenModelos) {
     const tModelo = Date.now();
     try {
-      console.log(`🔄 Intentando con modelo: ${nombreModelo}...`);
       const model = genAI.getGenerativeModel({
         model: nombreModelo,
         generationConfig: {
@@ -244,11 +249,11 @@ ${mensajeActual}
 
       ultimoModeloExitoso = nombreModelo;
       timestampModeloExitoso = Date.now();
-      console.log(`✅ Respuesta exitosa (${nombreModelo}) en ${((Date.now() - tModelo) / 1000).toFixed(1)}s | Total: ${((Date.now() - inicioTotal) / 1000).toFixed(1)}s`);
+      console.log(`Respuesta OK (${nombreModelo}) en ${((Date.now() - tModelo) / 1000).toFixed(1)}s | Total: ${((Date.now() - inicioTotal) / 1000).toFixed(1)}s`);
       return textoRespuesta;
     } catch (error) {
       const causaExacta = diagnosticarErrorGemini(error);
-      console.warn(`⚠️ Falló ${nombreModelo} tras ${((Date.now() - tModelo) / 1000).toFixed(1)}s -> ${causaExacta}`);
+      console.warn(`Falló ${nombreModelo} (${((Date.now() - tModelo) / 1000).toFixed(1)}s): ${causaExacta}`);
       registroFallos.push(`• *${nombreModelo}:* ${causaExacta}`);
 
       if (causaExacta.includes("API Key inválida") || causaExacta.includes("Permiso denegado")) {
@@ -259,9 +264,9 @@ ${mensajeActual}
 
   return (
     `⚠️ *Diagnóstico del sistema IA:*\n` +
-    `Los 4 modelos gratuitos reportaron saturación temporal:\n\n` +
+    `Los modelos gratuitos reportaron saturación temporal:\n\n` +
     `${registroFallos.join("\n")}\n\n` +
-    `Por favor, intenta nuevamente en 30 segundos.`
+    `Intenta nuevamente en 30 segundos.`
   );
 }
 

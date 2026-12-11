@@ -90,7 +90,7 @@ async function extraerContenidoMensaje(bot, msg) {
   return { itemsExtraidos, resumenTexto };
 }
 
-// Extractor seguro de etiquetas JSON con llaves/corchetes anidados (ej. [CALENDAR_JSON:{...}] o [PROGRESO_JSON:{...}])
+// Extrae bloques JSON anidados de etiquetas como [CALENDAR_JSON:{...}] o [PROGRESO_JSON:{...}]
 function extraerEtiquetaJSON(texto, marcador) {
   const idxInicio = texto.indexOf(marcador);
   if (idxInicio === -1) {
@@ -142,7 +142,6 @@ function extraerEtiquetaJSON(texto, marcador) {
 
   const jsonCrudo = texto.slice(i, idxFinJSON + 1).trim();
 
-  // Avanzamos hasta el ']' de cierre de la etiqueta si existe
   let idxFinEtiqueta = idxFinJSON + 1;
   while (idxFinEtiqueta < texto.length && /\s/.test(texto[idxFinEtiqueta])) idxFinEtiqueta++;
   if (texto[idxFinEtiqueta] === ']') idxFinEtiqueta++;
@@ -163,7 +162,7 @@ async function enviarMensajeSeguro(bot, chatId, texto, opcionesExtras = {}) {
   const opciones = { parse_mode: 'Markdown', ...opcionesExtras };
   try {
     await bot.sendMessage(chatId, texto.trim(), opciones);
-  } catch (err) {
+  } catch (_) {
     delete opciones.parse_mode;
     await bot.sendMessage(chatId, texto.replace(/\*/g, '').trim(), opciones);
   }
@@ -217,8 +216,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
 
     let respuesta;
     try {
-      const apiKey = userData.gemini_api_key;
-      respuesta = await procesarConIA(apiKey, itemsJuntos, userData);
+      respuesta = await procesarConIA(userData.gemini_api_key, itemsJuntos, userData);
     } finally {
       clearInterval(intervaloTyping);
     }
@@ -233,9 +231,8 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       bufferMensajes.set(chatId, [...itemsJuntos, ...nuevosEnCola]);
       return bot.sendMessage(
         chatId,
-        "⏳ <b>Límite gratuito de Gemini alcanzado temporalmente</b>\n─────────────────\n\n" +
-        "Tu mensaje quedó guardado en memoria.\n\n" +
-        "💡 Espera <b>30 a 60 segundos</b> y presiona el botón de abajo:",
+        "⏳ <b>Límite temporal de Gemini alcanzado</b>\n\n" +
+        "<blockquote>Tu mensaje quedó guardado en cola.\nEspera <b>30 a 60 segundos</b> y pulsa reintentar.</blockquote>",
         {
           parse_mode: 'HTML',
           reply_markup: {
@@ -247,7 +244,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       );
     }
 
-    // 1. Extraer nota de [MEMORIA: ...]
     let nuevoResumen = null;
     const matchMemoria = respuesta.match(/\[MEMORIA:([\s\S]*?)\]/i);
     if (matchMemoria) {
@@ -255,7 +251,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       respuesta = respuesta.replace(matchMemoria[0], "").trim();
     }
 
-    // 2. Extraer actualización de prioridades por lenguaje natural [ACTUALIZAR_PRIORIDADES: ...]
     let nuevasPrioridades = null;
     const matchPrioridades = respuesta.match(/\[ACTUALIZAR_PRIORIDADES:([\s\S]*?)\]/i);
     if (matchPrioridades) {
@@ -263,12 +258,10 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       respuesta = respuesta.replace(matchPrioridades[0], "").trim();
     }
 
-    // 3. Extraer métricas [PROGRESO_JSON:{...}] con soporte para objetos anidados y restas
     const extraccionProg = extraerEtiquetaJSON(respuesta, "[PROGRESO_JSON:");
     respuesta = extraccionProg.textoLimpio;
     const datosProgGuardar = extraccionProg.datos;
 
-    // 4. Extraer JSON de Calendar [CALENDAR_JSON:{...}]
     const extraccionCal = extraerEtiquetaJSON(respuesta, "[CALENDAR_JSON:");
     const datosCal = extraccionCal.datos;
     const respuestaLimpia = extraccionCal.textoLimpio.replace(/\*\*/g, '*');
@@ -307,7 +300,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       };
     }
 
-    // 5. Envío a Telegram (1 o 2 bloques)
     if (respuestaLimpia.includes("[SEPARADOR_BLOQUE]")) {
       const partes = respuestaLimpia.split("[SEPARADOR_BLOQUE]");
       const bloque1 = partes[0].trim();
@@ -333,7 +325,6 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
       }
     }
 
-    // 6. Guardado en paralelo en Firebase
     const tareasFirebase = [
       actualizarMemoria(
         chatId,
@@ -353,7 +344,7 @@ async function ejecutarAnalisisBuffer(bot, chatId, userData, esManual = false) {
 
     await Promise.all(tareasFirebase);
   } catch (err) {
-    console.error("Error inesperado en ejecutarAnalisisBuffer:", err);
+    console.error("Error en ejecutarAnalisisBuffer:", err);
     await bot.sendMessage(
       chatId,
       "⚠️ Ocurrió un error procesando tu mensaje. Intenta nuevamente o usa /cancelar."
@@ -396,21 +387,19 @@ function activarModoPausa(bot, chatId, mensajePersonalizado = null) {
 
   const cantidadActual = bufferMensajes.get(chatId).length;
   const lineaCola = cantidadActual > 0
-    ? `\n\n📥 <b>Ya en cola:</b> ${cantidadActual} mensaje(s).`
+    ? `\n\n📥 <b>En cola:</b> ${cantidadActual} mensaje(s).`
     : "";
 
   let textoMostrar = mensajePersonalizado;
   if (!textoMostrar) {
     if (yaEnPausa) {
       textoMostrar =
-        "⏸️ <b>La pausa ya está activa.</b>\n─────────────────\n\n" +
-        `📥 <b>Mensajes en cola:</b> ${cantidadActual}\n\n` +
-        "Sigue enviando audios, fotos o textos, y al terminar toca <b>Procesar</b>.";
+        "⏸️ <b>Pausa ya activa</b>\n\n" +
+        `<blockquote>📥 Mensajes en cola: <b>${cantidadActual}</b>\nSigue enviando audios, fotos o textos y al terminar pulsa <b>Procesar</b>.</blockquote>`;
     } else {
       textoMostrar =
-        "⏸️ <b>Pausa activada. Te escucho.</b>\n─────────────────\n\n" +
-        "Envía tus audios, imágenes o textos seguidos.\n\n" +
-        "Al terminar, toca <b>Procesar</b>." +
+        "⏸️ <b>Pausa activada</b>\n\n" +
+        "<blockquote>Envía tus audios, imágenes o textos seguidos.\nAl terminar, pulsa <b>Procesar</b>.</blockquote>" +
         lineaCola;
     }
   }
@@ -443,14 +432,13 @@ function desactivarModoPausa(bot, chatId) {
   }
 
   const detalleCola = pendientes > 0
-    ? `\n\n<i>Se descartaron ${pendientes} mensaje(s) que estaban en espera.</i>`
+    ? `\n<i>Se descartaron ${pendientes} mensaje(s) en espera.</i>`
     : "";
 
   return bot.sendMessage(
     chatId,
-    "▶️ <b>Pausa desactivada</b>\n─────────────────\n\n" +
-    "Volviste al modo normal (respuesta automática en ~3 s)." +
-    detalleCola,
+    "▶️ <b>Pausa desactivada</b>\n\n" +
+    `<blockquote>Volviste al modo normal (respuesta automática en ~3 s).${detalleCola}</blockquote>`,
     { parse_mode: 'HTML' }
   );
 }
