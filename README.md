@@ -10,7 +10,7 @@ Bot de Telegram desarrollado en **Node.js** que integra **Google Calendar**, **G
 
 | Guía Rápida y Comandos | Gestión de Cuenta y Módulos |
 | :---: | :---: |
-| <img src="capturas/guia.jpg" width="270" alt="Guía rápida KAIROS AI"> | <img src="capturas/cuenta.jpg" width="270" alt="Cuenta activa KAIROS AI"> |
+| <img src="capturas/guia.jpeg" width="270" alt="Guía rápida KAIROS AI"> | <img src="capturas/cuenta.jpeg" width="270" alt="Cuenta activa KAIROS AI"> |
 
 ---
 
