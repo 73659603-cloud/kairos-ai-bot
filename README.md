@@ -2,7 +2,7 @@
 
 Bot de Telegram desarrollado en **Node.js** que integra **Google Calendar**, **Gemini AI** y **Firebase Firestore** para organizar horarios, registrar hábitos diarios y medir consistencia real mediante mensajes de texto, notas de voz o imágenes. Diseñado con arquitectura modular multiusuario para operar 24/7 en infraestructura gratuita (**Oracle Cloud VPS** + capa gratuita de Gemini/Firebase).
 
-🤖 **Probar bot en Telegram:** [@KairosAIBot](https://t.me/KairosAI_peru_bot) *(cada usuario conecta su propio Google Calendar y su API Key gratuita de Gemini)*
+🤖 **Probar bot en Telegram:** [@KairosAIBot](https://t.me/kairos_wichay_bot) *(cada usuario conecta su propio Google Calendar y su API Key gratuita de Gemini)*
 
 ---
 
